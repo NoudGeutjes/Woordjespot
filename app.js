@@ -704,12 +704,6 @@ function viewParent() {
         <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt.</p>
         <div class="grid2"><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="Nieuwe code (4-8 cijfers)" aria-label="Nieuwe pincode"><button data-act="save-pin" ${dis}>Wijzig code</button></div></div>
       ${devicesHtml(dis)}
-      <details class="card"><summary>Overzetten uit de Google-versie</summary>
-        <div class="stack" style="margin-top:10px">
-          <p class="small muted">Open je Google Sheet "Woordjespot", ga naar het tabblad <b>data</b>, selecteer kolom A en B (klik op de letter A, houd Shift ingedrukt en klik op B), kopieer met Ctrl + C en plak hieronder.</p>
-          <textarea id="gimport" placeholder="Plak hier kolom A en B uit het tabblad data"></textarea>
-          <button data-act="g-import" ${dis}>Overzetten</button>
-        </div></details>
       <div class="footer"><button class="linkbtn" data-act="ask-logout">Uitloggen</button></div>`;
   }
   return `<div style="--kid:var(--accent)">` + topBar("Beheer", "home") + `<div class="stack-lg">
@@ -984,48 +978,6 @@ async function setPoints(k, pts) {
   S.progress[k.id] = { data: d, rev: data || 0 };
 }
 
-/* ---------- overzetten uit de Google-versie ---------- */
-async function googleImport(text) {
-  const rows = {};
-  for (const line of String(text).split(/\r?\n/)) {
-    const i = line.indexOf("\t"); if (i < 0) continue;
-    const key = line.slice(0, i).trim(); let val = line.slice(i + 1).trim();
-    let obj = null;
-    try { obj = JSON.parse(val); } catch {
-      if (val.startsWith('"') && val.endsWith('"')) { try { obj = JSON.parse(val.slice(1, -1).replace(/""/g, '"')); } catch {} }
-    }
-    if (key && obj) rows[key] = obj;
-  }
-  const st = rows["app/settings"];
-  if (!st) throw new Error("Ik vind geen instellingen. Kopieer je beide kolommen A en B van het tabblad data?");
-  const order = st.kidOrder || Object.keys(st.kids || {});
-  const map = {};
-  let nKids = 0, nLists = 0;
-  for (const [i, key] of order.entries()) {
-    const ok = st.kids?.[key]; if (!ok) continue;
-    let k = S.kids.find(x => x.name.toLowerCase() === String(ok.name || key).toLowerCase());
-    const fields = { name: String(ok.name || key).slice(0, 30), langs: (ok.langs || (ok.lang ? [ok.lang] : ["en"])).filter(l => LANGS[l]), goal: Math.max(10, +ok.goal || 300), prize: String(ok.prize || "").slice(0, 80), avatar: ok.avatar || "🙂", color: i % COLORS, sort: i };
-    const photo = rows["avatar/" + key]?.src; if (photo) fields.photo = photo;
-    if (k) k = must(await sb.from("kids").update(fields).eq("id", k.id).select().single());
-    else k = must(await sb.from("kids").insert({ ...fields, family_id: S.family.id }).select().single());
-    map[key] = k.id; nKids++;
-    const pr = rows["progress/" + key];
-    if (pr) { const d = Object.assign(emptyProgress(), pr); delete d.adminRev; must(await sb.rpc("parent_set_progress", { p_kid: k.id, p_data: d })); }
-  }
-  for (const [key, l] of Object.entries(rows)) {
-    if (!key.startsWith("lists/") || key.startsWith("lists/voorbeeld-")) continue;
-    const kid = l.kid === "both" ? null : map[l.kid] || null;
-    must(await sb.from("lists").insert({ family_id: S.family.id, kid_id: kid, lang: LANGS[l.lang] ? l.lang : "en", title: String(l.title || "Woordenlijst").slice(0, 80), words: l.words || [], active: l.active !== false }));
-    nLists++;
-  }
-  const s = settings();
-  if (st.dailyCap !== undefined) s.dailyCap = +st.dailyCap || 0;
-  if (st.team) Object.assign(s.team, { enabled: !!st.team.enabled, goal: +st.team.goal || 800, prize: st.team.prize || s.team.prize, spent: +st.team.spent || 0 });
-  must(await sb.from("families").update({ settings: s }).eq("id", S.family.id));
-  await loadAll();
-  return `${nKids} ${nKids === 1 ? "kind" : "kinderen"} en ${nLists} ${nLists === 1 ? "lijst" : "lijsten"} overgezet`;
-}
-
 async function copyFrom(id) {
   const el = document.getElementById(id); if (!el) return;
   const text = el.value ?? el.textContent;
@@ -1180,13 +1132,6 @@ $app.addEventListener("click", async e => {
     case "label-device": {
       const dev = el.dataset.dev, v = document.getElementById("dl-" + dev)?.value || "";
       await busy(async () => { must(await sb.rpc("set_device_label", { p_user: dev, p_label: v })); await loadDevices(); }, v.trim() ? "Naam opgeslagen" : "Naam weggehaald"); break; }
-    case "g-import": {
-      const txt = document.getElementById("gimport").value;
-      if (!txt.trim()) { toast("Plak eerst kolom A en B uit het tabblad data"); break; }
-      S.busy = true; render();
-      try { toast(await googleImport(txt)); } catch (err) { toast(errMsg(err)); }
-      finally { S.busy = false; render(); }
-      break; }
   }
 });
 
