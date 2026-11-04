@@ -82,7 +82,7 @@ function viewLogin() {
   <form class="stack-lg card" data-form="login" style="max-width:420px;margin:0 auto">
     <p class="muted">Log in met je ouderaccount van Woordjespot. Alleen de beheerder ziet hier iets.</p>
     ${S.msg ? `<div class="banner">${esc(S.msg)}</div>` : ""}
-    <label class="field"><span class="label">E-mailadres</span><input id="email" type="email" autocomplete="email" required></label>
+    <label class="field"><span class="label">E-mailadres</span><input id="email" type="email" autocomplete="email" required value="${esc(S.lastEmail || "")}"></label>
     <label class="field"><span class="label">Wachtwoord</span><input id="pass" type="password" autocomplete="current-password" required></label>
     <button class="btn-primary btn-block" style="--kid:var(--accent)" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : "Inloggen"}</button>
   </form>`;
@@ -189,8 +189,9 @@ $app.addEventListener("submit", async e => {
   e.preventDefault();
   const f = e.target.dataset.form, g = id => document.getElementById(id);
   if (f === "login") {
-    S.busy = true; S.msg = null; render();
-    const email = g("email").value.trim(), password = g("pass").value;
+    const email = g("email").value.trim(), password = g("pass").value;  // eerst uitlezen, render() bouwt het formulier opnieuw
+    if (!email || !password) return;
+    S.busy = true; S.msg = null; S.lastEmail = email; render();
     const { error } = await sb.auth.signInWithPassword({ email, password });
     S.busy = false;
     if (error) { S.msg = error.message.includes("Invalid login") ? "E-mailadres of wachtwoord klopt niet." : error.message; render(); return; }
