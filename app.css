@@ -67,6 +67,8 @@ textarea{min-height:110px;resize:vertical}
 .kc-go{font-size:1.8rem;color:var(--muted);line-height:1}
 .kidcard .tag{padding:1px 8px;font-size:.72rem}
 .kidcard:hover{border-color:var(--kid)}
+.kidcard.locked:hover{border-color:var(--line)}
+.card.others{border-left:6px solid var(--kid);gap:8px;padding:12px 14px}
 .avatar{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;font-size:28px;background:color-mix(in srgb,var(--kid) 16%,transparent)}
 .tag{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:700;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--kid) 14%,transparent);color:var(--kid)}
 .bar{height:12px;background:var(--soft);border-radius:999px;overflow:hidden}
