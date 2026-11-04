@@ -81,6 +81,9 @@ alter table public.members add column if not exists last_seen timestamptz;
 alter table public.family_secrets add column if not exists pin_fails int not null default 0;
 alter table public.family_secrets add column if not exists pin_locked_until timestamptz;
 
+-- gezin uitgezet door de beheerder (leeg = actief): de ouder en alle kindertelefoons kunnen dan niets meer
+alter table public.families add column if not exists disabled_at timestamptz;
+
 -- wekelijkse reservekopie per gezin (alleen leesbaar voor de beheerder, niet via de app)
 create table if not exists public.backups (
   id        bigserial primary key,
@@ -99,19 +102,31 @@ create index if not exists progress_family_idx on public.progress(family_id);
 create index if not exists backups_family_idx on public.backups(family_id, taken_at);
 
 -- ---------- hulpfuncties ----------
+-- Een uitgezet gezin (families.disabled_at) telt niet: dan is er voor de ouder en de kindertelefoons
+-- geen gezin, en blokkeren alle regels en functies hieronder vanzelf.
 create or replace function public.my_family() returns uuid
 language sql stable security definer set search_path = public as $$
-  select family_id from public.members where user_id = auth.uid()
+  select m.family_id from public.members m join public.families f on f.id = m.family_id
+  where m.user_id = auth.uid() and f.disabled_at is null
 $$;
 
 create or replace function public.is_parent() returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists(select 1 from public.members where user_id = auth.uid() and role = 'parent')
+  select exists(select 1 from public.members m join public.families f on f.id = m.family_id
+                where m.user_id = auth.uid() and m.role = 'parent' and f.disabled_at is null)
 $$;
 
 create or replace function public.my_kid() returns uuid
 language sql stable security definer set search_path = public as $$
-  select kid_id from public.members where user_id = auth.uid()
+  select m.kid_id from public.members m join public.families f on f.id = m.family_id
+  where m.user_id = auth.uid() and f.disabled_at is null
+$$;
+
+-- Zodat de app een nette melding kan tonen: 'disabled' als het gezin van dit account is uitgezet
+create or replace function public.my_status() returns text
+language sql stable security definer set search_path = public as $$
+  select case when exists (select 1 from public.members m join public.families f on f.id = m.family_id
+                           where m.user_id = auth.uid() and f.disabled_at is not null) then 'disabled' else 'ok' end
 $$;
 
 create or replace function public.rand_code(n int) returns text
@@ -251,6 +266,9 @@ begin
     else
       raise exception 'Deze code klopt niet';
     end if;
+  end if;
+  if exists (select 1 from public.families where id = fid and disabled_at is not null) then
+    raise exception 'Dit gezin is uitgezet. Vraag je ouder om contact op te nemen met Woordjespot.';
   end if;
   insert into public.members(user_id, family_id, role, kid_id) values (auth.uid(), fid, r, kid)
     on conflict (user_id) do update set family_id = excluded.family_id, role = excluded.role, kid_id = excluded.kid_id;
@@ -711,12 +729,13 @@ begin
   if not public.is_admin() then raise exception 'Alleen voor de beheerder'; end if;
   return jsonb_build_object(
     'accounts', coalesce((select jsonb_agg(jsonb_build_object(
-        'email', u.email, 'created', u.created_at, 'confirmed', u.email_confirmed_at, 'last_login', u.last_sign_in_at,
-        'family', f.name, 'family_id', f.id, 'role', m.role) order by u.created_at desc)
+        'id', u.id, 'email', u.email, 'created', u.created_at, 'confirmed', u.email_confirmed_at, 'last_login', u.last_sign_in_at,
+        'family', f.name, 'family_id', f.id, 'role', m.role, 'disabled', f.disabled_at,
+        'admin', exists(select 1 from public.app_admins a where a.user_id = u.id)) order by u.created_at desc)
       from auth.users u left join public.members m on m.user_id = u.id left join public.families f on f.id = m.family_id
       where not coalesce(u.is_anonymous, false)), '[]'::jsonb),
     'families', coalesce((select jsonb_agg(jsonb_build_object(
-        'id', f.id, 'name', f.name, 'created', f.created_at,
+        'id', f.id, 'name', f.name, 'created', f.created_at, 'disabled', f.disabled_at,
         'parents', (select coalesce(jsonb_agg(u.email order by m.created_at), '[]'::jsonb) from public.members m join auth.users u on u.id = m.user_id
                     where m.family_id = f.id and m.role = 'parent'),
         'kids',    (select count(*) from public.kids k where k.family_id = f.id),
@@ -763,6 +782,33 @@ begin
     '<p>Het werkt! Vanaf nu krijg je hier een mail als een ouder een account of gezin aanmaakt.</p>');
 end $$;
 
+-- Gezin uit- of aanzetten. Uit = de ouder en alle kindertelefoons van dat gezin kunnen niets meer
+-- (ze zien een melding); alle gegevens blijven bewaard. Aan = alles werkt weer zoals voorheen.
+create or replace function public.admin_set_family_active(p_family uuid, p_active boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Alleen voor de beheerder'; end if;
+  update public.families set disabled_at = case when p_active then null else coalesce(disabled_at, now()) end
+    where id = p_family;
+  if not found then raise exception 'Dit gezin bestaat niet meer'; end if;
+end $$;
+
+-- Aanmelding (ouderaccount zonder gezin, bevestigd of niet) verwijderen.
+-- Een account met een gezin kan hier niet weg: zet dat gezin dan uit.
+create or replace function public.admin_delete_account(p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Alleen voor de beheerder'; end if;
+  if p_user = auth.uid() or exists (select 1 from public.app_admins where user_id = p_user) then
+    raise exception 'Een beheerdersaccount kun je hier niet verwijderen';
+  end if;
+  if exists (select 1 from public.members where user_id = p_user and role = 'parent') then
+    raise exception 'Dit account heeft een gezin. Zet het gezin uit in plaats van het account te verwijderen.';
+  end if;
+  delete from auth.users where id = p_user and not coalesce(is_anonymous, false);
+  if not found then raise exception 'Dit account bestaat niet meer'; end if;
+end $$;
+
 -- ---------- rechten ----------
 -- Alle functies eerst dicht voor iedereen, daarna alleen open wat de app nodig heeft.
 do $$ declare f record; begin
@@ -778,7 +824,8 @@ grant execute on function public.create_family(text, text), public.join_family(t
   public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code(),
   public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid),
   public.pin_error(text), public.ping(), public.is_admin(), public.admin_overview(),
-  public.admin_set_mail(text, text, boolean, text), public.admin_test_mail()
+  public.admin_set_mail(text, text, boolean, text), public.admin_test_mail(), public.my_status(),
+  public.admin_set_family_active(uuid, boolean), public.admin_delete_account(uuid)
   to authenticated;
 grant execute on function public.ping() to anon;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger(),

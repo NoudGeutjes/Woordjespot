@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
-<link rel="stylesheet" href="../app.css?v=17">
+<link rel="stylesheet" href="../app.css?v=18">
 <style>
   .wrap{max-width:880px}
   .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
@@ -58,7 +58,18 @@ const SUPABASE_KEY = "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 const $app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const S = { view: "loading", data: null, msg: null, busy: false };
+const S = { view: "loading", data: null, msg: null, busy: false, arm: null };
+// knop die eerst om bevestiging vraagt: eerste tik = "Zeker?", tweede tik binnen 4 seconden = uitvoeren
+const armBtn = (key, label, sure, cls = "") => `<button class="btn-sm ${cls}" style="white-space:nowrap" data-act="arm" data-key="${esc(key)}">${S.arm === key ? esc(sure) : esc(label)}</button>`;
+function famBtn(id, disabled) {
+  return disabled ? armBtn("on:" + id, "Weer aanzetten", "Zeker? Tik nogmaals")
+                  : armBtn("off:" + id, "Uitzetten", "Zeker? Tik nogmaals", "btn-ghost");
+}
+function accActions(a) {
+  if (a.admin) return accStatus(a);
+  const btn = a.family_id ? famBtn(a.family_id, a.disabled) : armBtn("del:" + a.id, "Verwijderen", "Echt verwijderen?", "btn-ghost");
+  return `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">${accStatus(a)}${btn}</div>`;
+}
 
 const fmtDate = d => d ? new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "short", year: "numeric" }) : "–";
 function ago(d) {
@@ -99,6 +110,7 @@ function viewNoAccess() {
 }
 
 function accStatus(a) {
+  if (a.disabled) return `<span class="chip bad">Uitgezet</span>`;
   if (!a.confirmed) return `<span class="chip warn">Niet bevestigd</span>`;
   if (!a.family) return `<span class="chip bad">Geen gezin</span>`;
   return `<span class="chip ok">Ouder</span>`;
@@ -108,7 +120,7 @@ function viewMain() {
   const d = S.data, accs = d.accounts || [], fams = d.families || [], st = d.settings || {};
   const week = Date.now() - 7 * 86400e3;
   const active = fams.filter(f => f.active && new Date(f.active) > week).length;
-  const unconf = accs.filter(a => !a.confirmed).length;
+  const unconf = accs.filter(a => !a.confirmed).length, off = fams.filter(f => f.disabled).length;
   return `<div class="top">${brand}<div class="row" style="flex-wrap:nowrap"><button class="btn-ghost btn-sm" data-act="refresh">Vernieuwen</button><button class="btn-ghost btn-sm" data-act="logout">Uitloggen</button></div></div>
   <div class="stack-lg">
     <div class="stats">
@@ -117,11 +129,12 @@ function viewMain() {
       <div class="stat"><span class="num">${active}</span><span class="small muted">actief deze week</span></div>
       <div class="stat"><span class="num">${unconf}</span><span class="small muted">nog niet bevestigd</span></div>
     </div>
+    ${off ? `<p class="small muted" style="margin-top:-8px">${off} ${off === 1 ? "gezin staat" : "gezinnen staan"} uit.</p>` : ""}
 
     <section>
       <div class="sec"><h2>Gezinnen</h2><span class="small muted">nieuwste eerst</span></div>
       ${fams.length ? `<div class="fams">${fams.map(f => `<div class="card fam">
-        <h3>${esc(f.name)}</h3>
+        <div class="sec" style="margin-bottom:0"><h3>${esc(f.name)}</h3>${f.disabled ? `<span class="chip bad">Uitgezet</span>` : ""}</div>
         <p class="small muted">Sinds ${fmtDate(f.created)} · laatst actief ${ago(f.active)}</p>
         <p class="small" style="margin-top:6px;overflow-wrap:anywhere">${(f.parents || []).map(esc).join("<br>") || `<span class="muted">geen ouder</span>`}</p>
         <div class="facts">
@@ -131,15 +144,18 @@ function viewMain() {
           <div><b>${nl(f.phones)}</b><span>telefoons</span></div>
           <div style="grid-column:span 2"><b>${nl(f.points)}</b><span>punten verdiend</span></div>
         </div>
+        <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px">
+          <span class="small muted">${f.disabled ? "Uit sinds " + fmtDate(f.disabled) : "Ouder en kindertelefoons"}</span>${famBtn(f.id, f.disabled)}</div>
       </div>`).join("")}</div>` : `<p class="muted">Nog geen gezinnen.</p>`}
     </section>
 
     <section class="card">
       <div class="sec"><h2>Ouderaccounts</h2><span class="small muted">${accs.length}</span></div>
+      <p class="small muted" style="margin-bottom:6px">Een account zonder gezin (aanmelding) kun je verwijderen. Een gezin kun je uitzetten: de ouder en de kindertelefoons kunnen dan niets meer, maar alles blijft bewaard en werkt weer als je het aanzet.</p>
       <div class="acc">${accs.map(a => `<div class="acc-row">
         <div style="min-width:0"><div class="mail">${esc(a.email)}</div>
           <div class="small muted">${a.family ? esc(a.family) + " · " : ""}aangemaakt ${fmtDate(a.created)} · laatst ingelogd ${ago(a.last_login)}</div></div>
-        ${accStatus(a)}</div>`).join("") || `<p class="muted">Nog geen accounts.</p>`}</div>
+        ${accActions(a)}</div>`).join("") || `<p class="muted">Nog geen accounts.</p>`}</div>
     </section>
 
     <section class="card stack">
@@ -209,6 +225,18 @@ $app.addEventListener("click", async e => {
   const a = el.dataset.act;
   if (a === "refresh") { await load(); toast("Bijgewerkt"); }
   if (a === "logout") { await sb.auth.signOut(); S.data = null; S.view = "login"; S.msg = null; render(); }
+  if (a === "arm") {
+    const key = el.dataset.key;
+    if (S.arm !== key) { S.arm = key; render(); clearTimeout(S.armT); S.armT = setTimeout(() => { if (S.arm === key) { S.arm = null; render(); } }, 4000); return; }
+    S.arm = null; clearTimeout(S.armT);
+    const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+    el.disabled = true; el.textContent = "Even geduld…";
+    const r = kind === "del" ? await sb.rpc("admin_delete_account", { p_user: id })
+      : await sb.rpc("admin_set_family_active", { p_family: id, p_active: kind === "on" });
+    if (r.error) { toast(r.error.message); render(); return; }
+    toast(kind === "del" ? "Account verwijderd" : kind === "on" ? "Gezin staat weer aan" : "Gezin staat uit");
+    await load();
+  }
   if (a === "test") {
     el.disabled = true;
     const r = await sb.rpc("admin_test_mail");

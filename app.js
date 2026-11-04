@@ -184,7 +184,11 @@ async function route() {
     if (!S.session) { S.view = S.joinCode ? "join" : "welcome"; render(); return; }
     await loadMember();
     lsSet("wp-pcode", null);  // restje van de oudercode (vervallen in versie 16)
-    if (!S.member) { S.view = S.session.user.is_anonymous ? "join" : "setup"; render(); return; }
+    if (!S.member) {
+      const st = await sb.rpc("my_status");  // gezin uitgezet door de beheerder?
+      S.view = !st.error && st.data === "disabled" ? "disabled" : S.session.user.is_anonymous ? "join" : "setup";
+      render(); return;
+    }
     helloDevice();
     await loadAll();
     const imp = ssGet("wp-import");
@@ -891,6 +895,11 @@ function render() {
   const v = S.view;
   const html = v === "loading" ? `<div class="welcome-hero">${brandMark()}<div class="loading"><span class="spin"></span> Even laden…</div></div>`
     : v === "error" ? topBar() + `<div class="card stack"><h3>Er ging iets mis</h3><p class="muted">${esc(S.err)}</p><button class="btn-primary" style="--kid:var(--accent)" data-act="retry">Opnieuw proberen</button></div>`
+    : v === "disabled" ? `<div class="welcome-hero">${brandMark()}</div><div class="card stack"><h3>Woordjespot staat uit</h3><p class="muted">${S.session?.user?.is_anonymous
+        ? "Oefenen kan op dit moment niet. Vraag je ouder om contact op te nemen met Woordjespot."
+        : "Je gezin is (tijdelijk) uitgezet. Je woordenlijsten en punten blijven bewaard. Neem contact op met de beheerder van Woordjespot."}</p>
+        <button class="btn-primary" style="--kid:var(--accent)" data-act="retry">Opnieuw proberen</button>
+        ${S.session?.user?.is_anonymous ? "" : `<button class="btn-ghost" data-act="logout">Uitloggen</button>`}</div>`
     : v === "welcome" ? viewWelcome() : v === "join" ? viewJoin() : v === "auth" ? viewAuth() : v === "setup" ? viewSetup()
     : v === "kid" ? viewKid() : v === "practice" ? viewPractice() : v === "done" ? viewDone()
     : v === "parent" ? viewParent() : v === "edit" ? viewEdit() : viewHome();
