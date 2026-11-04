@@ -374,11 +374,20 @@ function startPractice() {
   prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
 }
 function cur() { const P = S.practice, q = P.queue[P.i]; return { q, prompt: q.dir === "nl2vt" ? q.w.nl : q.w.vt, answer: q.dir === "nl2vt" ? q.w.vt : q.w.nl }; }
+// Betekenissen van een vraagwoord, zonder haakjes weg te halen: "zij zijn (m)" en "zij zijn (v)" blijven verschillend
+const senses = s => new Set(String(s || "").split(/\s*[\/;,]\s*/).map(norm).filter(Boolean));
+// Andere woorden in dezelfde lijsten met (deels) hetzelfde vraagwoord, bijv. geweldig = formidable / génial / superbe
+function synonyms(q) {
+  const P = S.practice, from = q.dir === "nl2vt" ? "nl" : "vt", to = q.dir === "nl2vt" ? "vt" : "nl";
+  const mine = senses(q.w[from]);
+  return P.all.filter(w => w !== q.w && [...senses(w[from])].some(s => mine.has(s))).map(w => w[to]);
+}
 function prepQ() {
   const P = S.practice; P.state = "ask"; P.fb = null; P.flipped = false; P.hint = false;
   if (P.mode === "mc") {
     const { q, answer } = cur(), field = q.dir === "nl2vt" ? "vt" : "nl";
-    const others = shuffle(P.all.filter(w => norm(w[field]) !== norm(answer))).slice(0, 3).map(w => w[field]);
+    const alsoRight = new Set(synonyms(q).map(norm));
+    const others = shuffle(P.all.filter(w => norm(w[field]) !== norm(answer) && !alsoRight.has(norm(w[field])))).slice(0, 3).map(w => w[field]);
     P.choices = shuffle([answer, ...others]);
   }
 }
@@ -944,8 +953,15 @@ $app.addEventListener("submit", async e => {
   const f = e.target.dataset.form, g = id => document.getElementById(id);
   if (f === "type") {
     const v = g("ans").value; if (!v.trim()) return;
-    let r = check(v, cur().answer); if (r === "near-article" && cur().q.dir === "vt2nl") r = "good";
+    const c = cur();
+    let r = check(v, c.answer), syn = null;
+    if (r !== "good") {
+      // Ook goed als het het antwoord is van een ander woord met dezelfde betekenis
+      for (const alt of synonyms(c.q)) { const ra = check(v, alt); if (ra === "good" || (ra.startsWith("near") && r === "bad")) { r = ra; syn = alt; if (ra === "good") break; } }
+    }
+    if (r === "near-article" && c.q.dir === "vt2nl") r = "good";
     answer(r, v);
+    if (syn && S.practice?.fb && r !== "bad") { S.practice.fb.notes.unshift(`Ook goed! In deze rij staat: ${c.answer}`); render(); document.querySelector('[data-act="next"]')?.focus(); }
   }
   if (f === "pin" && !S.modal.busy) {
     const v = g("pin").value.trim();
