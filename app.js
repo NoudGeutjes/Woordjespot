@@ -1,0 +1,1026 @@
+/* Woordjespot – woordjes oefenen met punten en prijzen
+ * Gegevens: Supabase (zie supabase/schema.sql). Geen build-stap: gewone JavaScript. */
+(() => {
+"use strict";
+
+const SUPABASE_URL = "https://thkcqtphzuetcysvpzyx.supabase.co";
+const SUPABASE_KEY = "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
+const SITE = location.origin + location.pathname.replace(/index\.html$/, "");
+
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "pkce" }
+});
+
+const $app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0"); };
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clone = o => JSON.parse(JSON.stringify(o));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const ssGet = k => { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch { return null; } };
+const ssSet = (k, v) => { try { v === null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const errMsg = e => { const m = String(e?.message || e || ""); return m.length && m.length < 140 ? m : "Er ging iets mis. Probeer het opnieuw."; };
+
+const LANGS = {
+  fr: { name: "Frans",  code: "FR", keys: ["é","è","ê","à","â","ç","ô","û","ù","î","ï","ë","œ"], good: ["Très bien !","Parfait !","Bravo !","Super !"] },
+  de: { name: "Duits",  code: "DE", keys: ["ä","ö","ü","ß","Ä","Ö","Ü"], good: ["Sehr gut!","Super!","Toll!","Klasse!"] },
+  en: { name: "Engels", code: "EN", keys: [], good: ["Great!","Well done!","Awesome!","Nice!"] },
+  es: { name: "Spaans", code: "ES", keys: ["á","é","í","ó","ú","ñ","ü","¿","¡"], good: ["¡Muy bien!","¡Genial!","¡Perfecto!"] },
+  la: { name: "Latijn", code: "LA", keys: ["ā","ē","ī","ō","ū"], good: ["Optime!","Bene!","Euge!"] },
+  gr: { name: "Grieks", code: "GR", keys: [], good: ["Εὖ γε!","Καλῶς!"] }
+};
+const AVATARS = ["🦊","🦉","🐼","🐯","🐸","🦄","🐙","🚀","⚽","🏸","🎧","🌟","🐴","🐶","🐱","🎨"];
+const COLORS = 6;
+const DEFAULT_SETTINGS = { dailyCap: 150, team: { enabled: true, goal: 800, prize: "Samen naar de film", spent: 0 } };
+const emptyProgress = () => ({ points: 0, total: 0, teamEarned: 0, bestStreak: 0, day: { d: today(), e: 0 }, words: {}, claims: [] });
+const AI_PROMPT = `Lees de woordenlijst op deze foto('s) uit een Nederlands schoolboek.
+Geef ALLE woordparen terug, één per regel, in precies deze vorm:
+Nederlands woord = vertaling
+Regels:
+- Nederlands altijd links van de =, de vreemde taal rechts.
+- Neem lidwoorden (le/la, der/die/das, the/to) over zoals in het boek.
+- Neem accenten, umlauts en ß precies over.
+- Meerdere betekenissen: scheid ze met ; (bijv. gevat; ad rem = witty).
+- Sla voorbeeldzinnen, kopjes en paginanummers over.
+- Geef alleen de lijst, zonder andere tekst.`;
+
+/* ---------- state ---------- */
+const S = {
+  session: null, member: null, family: null, kids: [], lists: {}, progress: {},
+  view: "loading", kidId: lsGet("wp-kid"), sel: { lang: null, lists: null, mode: "mc", dir: "nl2vt" },
+  practice: null, modal: null, parentTab: "kids", edit: null, toast: null, busy: false,
+  authMode: "login", authMsg: null, joinCode: "", photoBusy: false
+};
+const isParent = () => S.member?.role === "parent";
+const settings = () => Object.assign(clone(DEFAULT_SETTINGS), S.family?.settings || {}, { team: Object.assign(clone(DEFAULT_SETTINGS.team), S.family?.settings?.team || {}) });
+const kidById = id => S.kids.find(k => k.id === id);
+const prog = id => ((S.progress[id] ||= { data: emptyProgress(), rev: 0 }).data);
+const listsFor = (kid, lang, onlyActive) => Object.values(S.lists)
+  .filter(l => (l.kid_id === kid || !l.kid_id) && (!lang || l.lang === lang) && (!onlyActive || l.active !== false))
+  .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+const teamPot = () => Math.max(0, S.kids.reduce((s, k) => s + (prog(k.id).teamEarned || 0), 0) - (settings().team.spent || 0));
+const kidColor = k => `var(--c${(k?.color || 0) % COLORS})`;
+const kidStyle = k => `style="--kid:${kidColor(k)}"`;
+const pct = (a, b) => Math.max(0, Math.min(100, b ? Math.round(a / b * 100) : 0));
+
+/* ---------- import via link (#import=…) en gezinscode (#code=…) ---------- */
+function b64urlDecode(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
+  const bin = atob(s), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+function readHash() {
+  const h = location.hash || "";
+  let m = h.match(/^#import=([A-Za-z0-9_-]+)/);
+  if (m) {
+    try {
+      const d = JSON.parse(b64urlDecode(m[1]));
+      const words = (d.w || []).filter(p => Array.isArray(p) && p[0] && p[1]).map(p => ({ nl: String(p[0]).trim(), vt: String(p[1]).trim() }));
+      if (words.length) ssSet("wp-import", { title: String(d.t || "").slice(0, 80), lang: LANGS[d.l] ? d.l : "en", words });
+    } catch {}
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  m = h.match(/^#code=([A-Za-z0-9]+)/);
+  if (m) { S.joinCode = m[1].toUpperCase(); history.replaceState(null, "", location.pathname + location.search); }
+}
+
+/* ---------- data laden ---------- */
+async function loadMember() {
+  const uid = S.session?.user?.id; if (!uid) { S.member = null; return; }
+  const { data, error } = await sb.from("members").select("family_id, role").eq("user_id", uid).maybeSingle();
+  if (error) throw error;
+  S.member = data;
+}
+async function loadAll() {
+  if (!S.member) return;
+  const fid = S.member.family_id;
+  const [f, k, l, p] = await Promise.all([
+    sb.from("families").select("*").eq("id", fid).single(),
+    sb.from("kids").select("*").eq("family_id", fid).order("sort").order("created_at"),
+    sb.from("lists").select("*").eq("family_id", fid),
+    sb.from("progress").select("kid_id, data, admin_rev").eq("family_id", fid)
+  ]);
+  for (const r of [f, k, l, p]) if (r.error) throw r.error;
+  S.family = f.data; S.kids = k.data || [];
+  S.lists = Object.fromEntries((l.data || []).map(x => [x.id, x]));
+  for (const row of p.data || []) {
+    if (S.view === "practice" && row.kid_id === S.kidId) continue;
+    if (saving[row.kid_id]) continue;
+    S.progress[row.kid_id] = { data: Object.assign(emptyProgress(), row.data || {}), rev: row.admin_rev || 0 };
+  }
+}
+const liveViews = new Set(["home", "kid"]);
+async function refresh() {
+  if (!S.member) return;
+  try { await loadAll(); if (liveViews.has(S.view) && !S.modal) render(); } catch {}
+}
+
+async function route() {
+  try {
+    const { data } = await sb.auth.getSession();
+    S.session = data.session;
+    if (S.recovery && S.session) { S.view = "auth"; S.authMode = "newpass"; S.authMsg = "Kies een nieuw wachtwoord."; render(); return; }
+    if (!S.session) { S.view = S.joinCode ? "join" : "welcome"; render(); return; }
+    await loadMember();
+    if (!S.member) { S.view = S.session.user.is_anonymous ? "join" : "setup"; render(); return; }
+    await loadAll();
+    const imp = ssGet("wp-import");
+    if (imp && isParent()) { ssSet("wp-import", null); openEdit(null, imp); return; }
+    if (S.kids.length === 1 && !isParent()) { S.kidId = S.kids[0].id; S.view = "kid"; }
+    else S.view = "home";
+    render();
+  } catch (e) { S.view = "error"; S.err = errMsg(e); render(); }
+}
+
+/* ---------- punten opslaan ---------- */
+const saving = {}, again = {};
+function saveProgress(kid) {
+  if (saving[kid]) { again[kid] = true; return; }
+  saving[kid] = true;
+  (async () => {
+    let tries = 0;
+    do {
+      again[kid] = false;
+      try {
+        const P = S.progress[kid];
+        const { data, error } = await sb.rpc("save_progress", { p_kid: kid, p_data: P.data, p_rev: P.rev });
+        if (error) throw error;
+        if (data && data.ok === false) {
+          S.progress[kid] = { data: Object.assign(emptyProgress(), data.data || {}), rev: data.rev || 0 };
+          toast("Je punten zijn net bijgewerkt door papa of mama");
+          if (S.view !== "practice") render();
+        }
+        tries = 0;
+      } catch (e) {
+        tries++;
+        if (tries <= 3) { again[kid] = true; await sleep(1500 * tries); }
+        else toast("Opslaan lukte niet. Check je internet.");
+      }
+    } while (again[kid]);
+    saving[kid] = false;
+  })();
+}
+async function waitSaved(kid) { for (let i = 0; i < 60 && saving[kid]; i++) await sleep(250); }
+
+async function busy(fn, okMsg) {
+  S.busy = true; render();
+  try { const r = await fn(); if (okMsg) toast(okMsg); return r ?? true; }
+  catch (e) { toast(errMsg(e)); return false; }
+  finally { S.busy = false; render(); }
+}
+const must = r => { if (r.error) throw r.error; return r.data; };
+
+/* ---------- UI helpers ---------- */
+let toastTimer;
+function toast(msg) { S.toast = msg; renderToast(); clearTimeout(toastTimer); toastTimer = setTimeout(() => { S.toast = null; renderToast(); }, 3000); }
+function renderToast() {
+  let el = document.getElementById("toast");
+  if (!S.toast) { el && el.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "toast"; el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = S.toast;
+}
+function avatarHtml(k, size) {
+  const s = size || 52;
+  return `<span class="avatar" style="width:${s}px;height:${s}px;font-size:${Math.round(s * .54)}px;--kid:${kidColor(k)}">${k?.photo ? `<img src="${esc(k.photo)}" alt="">` : esc(k?.avatar || "🙂")}</span>`;
+}
+function jarSVG(k, fill) {
+  const level = Math.max(0, Math.min(1, fill));
+  const top = 40, bottom = 150, h = (bottom - top) * level, y = bottom - h;
+  const nuts = []; let seed = 7;
+  const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
+  for (let i = 0; i < 46; i++) {
+    const cx = 26 + rnd() * 68, cy = bottom - 6 - rnd() * (bottom - top - 8), r = 5 + rnd() * 3;
+    if (cy - r < y - 2) continue;
+    nuts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="var(--nut)" stroke="var(--nut-dark)" stroke-width="1.2"/>`);
+  }
+  const id = "jc" + String(k?.id || "x").slice(0, 8), col = kidColor(k);
+  return `<svg class="jar" viewBox="0 0 120 160" role="img" aria-label="Spaarpot ${Math.round(level*100)} procent vol">
+    <defs><clipPath id="${id}"><path d="M22 38 h76 q8 0 8 10 v94 q0 12 -12 12 h-68 q-12 0 -12 -12 v-94 q0 -10 8 -10z"/></clipPath></defs>
+    <rect x="30" y="16" width="60" height="20" rx="6" fill="${col}"/>
+    <rect x="26" y="30" width="68" height="10" rx="4" fill="${col}" opacity=".75"/>
+    <g clip-path="url(#${id})"><rect x="0" y="${y.toFixed(1)}" width="120" height="${(h + 4).toFixed(1)}" fill="var(--gold-bg)"/>${nuts.join("")}</g>
+    <path d="M22 38 h76 q8 0 8 10 v94 q0 12 -12 12 h-68 q-12 0 -12 -12 v-94 q0 -10 8 -10z" fill="none" stroke="var(--muted)" stroke-width="3"/>
+    <path d="M24 56 v70" stroke="var(--card)" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+  </svg>`;
+}
+const brandMark = () => `<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="10" y="4" width="20" height="7" rx="2.5" fill="var(--accent)"/><path d="M8 13h24q3 0 3 3v17q0 4-4 4H9q-4 0-4-4V16q0-3 3-3z" fill="none" stroke="var(--ink)" stroke-width="2.5"/><circle cx="15" cy="29" r="4" fill="var(--nut)"/><circle cx="24" cy="30" r="3.5" fill="var(--nut)"/><circle cx="20" cy="23" r="3.5" fill="var(--nut)"/></svg>`;
+function topBar(title, back) {
+  const right = S.view === "home" && isParent() ? `<button class="btn-ghost btn-sm" data-act="open-parent">Beheer</button>` : `<span style="width:64px"></span>`;
+  return `<div class="top">
+    ${back ? `<button class="btn-ghost btn-sm" data-act="${back}">← Terug</button>` : `<div class="brand">${brandMark()}<h1>Woordjespot</h1></div>`}
+    ${title ? `<h2 style="flex:1;text-align:center;font-size:1.1rem">${esc(title)}</h2>` : ""}
+    ${right}
+  </div>`;
+}
+
+/* ---------- schermen: welkom, inloggen, aansluiten ---------- */
+function viewWelcome() {
+  return `<div class="stack-lg">
+    <div class="welcome-hero">${brandMark()}<h1>Woordjespot</h1><p class="muted">Woordjes oefenen voor Frans, Duits, Engels en meer. Met punten, een spaarpot en een prijs als je genoeg hebt gespaard.</p></div>
+    <button class="btn-primary btn-block" style="--kid:var(--accent);min-height:56px;font-size:1.1rem" data-act="go-join">Ik heb een gezinscode</button>
+    <button class="btn-block" data-act="go-auth">Ik ben ouder</button>
+    <p class="small muted" style="text-align:center">Kinderen hebben geen account nodig. Papa of mama maakt het gezin aan en geeft je een gezinscode.</p>
+  </div>`;
+}
+function viewJoin() {
+  return topBar("Gezinscode", "welcome") + `<form class="stack-lg" data-form="join" autocomplete="off">
+    <p>Vul de gezinscode in die je van papa of mama hebt gekregen.</p>
+    <input id="jcode" class="pin" style="letter-spacing:.2em;text-transform:uppercase" maxlength="10" value="${esc(S.joinCode)}" placeholder="ABC123" aria-label="Gezinscode" autocapitalize="characters">
+    <button class="btn-primary btn-block" style="--kid:var(--accent)" type="submit" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : "Doe mee"}</button>
+  </form>`;
+}
+function viewAuth() {
+  const m = S.authMode;
+  const title = m === "signup" ? "Account maken" : m === "reset" ? "Wachtwoord vergeten" : m === "newpass" ? "Nieuw wachtwoord" : "Inloggen";
+  return topBar(title, m === "newpass" ? "" : "welcome") + `<form class="stack-lg" data-form="auth">
+    ${m !== "newpass" ? `<div class="seg"><button type="button" data-act="auth-mode" data-v="login" aria-pressed="${m === "login"}">Inloggen</button><button type="button" data-act="auth-mode" data-v="signup" aria-pressed="${m === "signup"}">Account maken</button></div>` : ""}
+    ${S.authMsg ? `<div class="card small">${esc(S.authMsg)}</div>` : ""}
+    ${m !== "newpass" ? `<div class="field"><label class="label" for="email">E-mailadres</label><input id="email" type="email" autocomplete="email" required></div>` : ""}
+    ${m !== "reset" ? `<div class="field"><label class="label" for="pass">${m === "newpass" ? "Nieuw wachtwoord" : "Wachtwoord"}</label><input id="pass" type="password" minlength="8" autocomplete="${m === "login" ? "current-password" : "new-password"}" required>${m !== "login" ? `<span class="small muted">Minstens 8 tekens.</span>` : ""}</div>` : ""}
+    <button class="btn-primary btn-block" style="--kid:var(--accent)" type="submit" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : m === "signup" ? "Account maken" : m === "reset" ? "Stuur herstelmail" : m === "newpass" ? "Opslaan" : "Inloggen"}</button>
+    ${m === "login" ? `<button type="button" class="linkbtn" data-act="auth-mode" data-v="reset">Wachtwoord vergeten?</button>` : ""}
+  </form>`;
+}
+function viewSetup() {
+  return `<div class="stack-lg">${topBar("Welkom!")}
+    <form class="card stack" data-form="create">
+      <h3>Nieuw gezin maken</h3>
+      <div class="field"><label class="label" for="fname">Naam van het gezin</label><input id="fname" placeholder="Bijv. Familie Jansen" maxlength="40"></div>
+      <div class="field"><label class="label" for="fpin">Pincode voor prijzen (4-8 cijfers)</label><input id="fpin" type="password" inputmode="numeric" maxlength="8" required>
+        <span class="small muted">Op de telefoon van een kind vul je deze code in als je een prijs geeft.</span></div>
+      <button class="btn-primary" style="--kid:var(--accent)" type="submit" ${S.busy ? "disabled" : ""}>Gezin maken</button>
+    </form>
+    <form class="card stack" data-form="join-parent">
+      <h3>Ik heb een oudercode</h3>
+      <p class="small muted">Heeft je partner het gezin al gemaakt? Vul dan de oudercode in die bij Beheer → Instellingen staat.</p>
+      <input id="pcode" style="text-transform:uppercase;letter-spacing:.15em" maxlength="10" autocomplete="off" aria-label="Oudercode">
+      <button type="submit" ${S.busy ? "disabled" : ""}>Aansluiten</button>
+    </form>
+    <div class="footer"><button class="linkbtn" data-act="logout">Uitloggen</button></div>
+  </div>`;
+}
+
+/* ---------- home ---------- */
+function viewHome() {
+  const st = settings();
+  const cards = S.kids.map(k => {
+    const p = prog(k.id);
+    return `<button class="kidcard" data-act="pick-kid" data-id="${k.id}" ${kidStyle(k)}>
+      <div class="row between">${avatarHtml(k)}<span class="tags">${(k.langs || []).map(l => `<span class="tag">${esc(LANGS[l]?.name || l)}</span>`).join("")}</span></div>
+      <h2>${esc(k.name)}</h2>
+      <div class="row between small"><span class="num" style="font-size:1.4rem">${p.points}</span><span class="muted">van ${k.goal}</span></div>
+      <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
+      <span class="small muted">Prijs: ${esc(k.prize || "nog niet gekozen")}</span>
+    </button>`;
+  }).join("");
+  const empty = !S.kids.length ? `<div class="card stack">${isParent()
+    ? `<h3>Voeg je kinderen toe</h3><p class="muted">Begin met de kinderen die gaan oefenen. Daarna maak je hun woordenlijsten.</p><button class="btn-primary" style="--kid:var(--accent)" data-act="open-parent">Naar Beheer</button>`
+    : `<p class="muted">Er zijn nog geen kinderen toegevoegd. Vraag papa of mama om dat te doen.</p>`}</div>` : "";
+  const t = st.team, pot = teamPot();
+  const team = t.enabled && S.kids.length > 1 ? `<div class="card stack" style="--kid:var(--gold)">
+      <div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(t.prize)}</h3></div><span class="num" style="font-size:1.4rem">${pot}<span class="muted small"> / ${t.goal}</span></span></div>
+      <div class="bar gold"><i style="width:${pct(pot, t.goal)}%"></i></div>
+      <p class="small muted">Elk punt dat jullie verdienen, gaat ook in deze pot. Help elkaar!</p>
+      ${pot >= t.goal ? `<button class="btn-primary btn-block" style="background:var(--gold);color:#1a1209" data-act="claim-team">Samen-prijs claimen!</button>` : ""}
+    </div>` : "";
+  return topBar() + `<div class="stack-lg">${S.kids.length ? `<p class="muted">Wie gaat er oefenen?</p>` : ""}<div class="kids">${cards}</div>${empty}${team}
+    <div class="footer small muted">${esc(S.family?.name || "")} · ${isParent() ? "ouder" : "telefoon van een kind"} · <button class="linkbtn" data-act="ask-logout">Afmelden</button></div></div>`;
+}
+
+/* ---------- kind ---------- */
+function viewKid() {
+  const k = kidById(S.kidId); if (!k) { S.view = "home"; return viewHome(); }
+  const p = prog(k.id), langs = k.langs?.length ? k.langs : ["en"];
+  if (!langs.includes(S.sel.lang)) { S.sel.lang = langs[0]; S.sel.lists = null; }
+  const L = LANGS[S.sel.lang] || LANGS.en;
+  const lists = listsFor(k.id, S.sel.lang, true);
+  if (!S.sel.lists || !S.sel.lists.every(id => S.lists[id] && S.lists[id].lang === S.sel.lang)) S.sel.lists = lists.length ? [lists[0].id] : [];
+  const ready = k.goal > 0 && p.points >= k.goal, remaining = Math.max(0, k.goal - p.points);
+  const capLeft = settings().dailyCap > 0 ? Math.max(0, settings().dailyCap - (p.day?.d === today() ? p.day.e : 0)) : null;
+  const listHtml = lists.length ? lists.map(l => {
+    const total = l.words?.length || 0, mastered = (l.words || []).filter(w => p.words[wkey(w, l.lang)]?.m).length;
+    return `<label><input type="checkbox" id="l-${l.id}" data-act="toggle-list" data-id="${l.id}" ${S.sel.lists.includes(l.id) ? "checked" : ""}><span style="min-width:0;overflow-wrap:anywhere">${esc(l.title)}</span><span class="meta">${mastered}/${total} gekend</span></label>`;
+  }).join("") : `<div class="card small muted">Er staan nog geen woordjes voor ${esc(L.name)} klaar. Vraag papa of mama om je woordenlijst toe te voegen.</div>`;
+  const dirs = [["nl2vt", `NL → ${L.code}`], ["vt2nl", `${L.code} → NL`], ["mix", "Door elkaar"]];
+  const modes = [["flash", "Flitskaarten", "Om op te warmen · 2 pt"], ["mc", "Kiezen", "4 opties · 5 pt"], ["type", "Typen", "Echt kennen · 10 pt"]];
+  const back = S.kids.length > 1 || isParent() ? "home" : "";
+  return `<div ${kidStyle(k)}>` + topBar("", back) + `<div class="stack-lg">
+    <div class="hero">
+      ${jarSVG(k, k.goal ? p.points / k.goal : 0)}
+      <div class="stack" style="gap:6px">
+        <div class="row"><button class="avatar-btn" data-act="pick-photo" aria-label="Eigen foto kiezen">${avatarHtml(k, 48)}<span class="edit">${S.photoBusy ? "…" : "foto"}</span></button><h2>Hoi ${esc(k.name)}!</h2></div>
+        <div><span class="num bigpts">${p.points}</span> <span class="muted">punten</span></div>
+        <p class="small">${ready ? "Je pot is vol!" : `Nog <b>${remaining}</b> punten tot: <b>${esc(k.prize)}</b>`}</p>
+        ${p.bestStreak ? `<p class="small muted">Langste reeks: ${p.bestStreak} goed op rij</p>` : ""}
+      </div>
+    </div>
+    ${ready ? `<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>${isParent() ? "Geef de prijs:" : "Laat papa of mama de pincode invullen, dan krijg je:"} <b>${esc(k.prize)}</b></p><button class="btn-primary" style="background:var(--gold);color:#1a1209" data-act="claim-kid">Prijs claimen</button></div>` : ""}
+    ${capLeft === 0 && !ready ? `<div class="card small"><b>Je hebt vandaag al ${settings().dailyCap} punten verdiend, het maximum!</b> Oefenen mag nog steeds, maar punten tellen pas morgen weer, erbij én eraf.</div>` : ""}
+    ${langs.length > 1 ? `<div class="seg">${langs.map(l => `<button data-act="set-lang" data-v="${l}" aria-pressed="${S.sel.lang === l}">${esc(LANGS[l]?.name || l)}</button>`).join("")}</div>` : ""}
+    <section class="stack"><div class="label">Welke woorden?</div><div class="listpick">${listHtml}</div></section>
+    <section class="stack"><div class="label">Hoe wil je oefenen?</div>
+      <div class="modes">${modes.map(([m, t, s]) => `<button class="mode" data-act="set-mode" data-v="${m}" aria-pressed="${S.sel.mode === m}"><b>${t}</b><span>${s}</span></button>`).join("")}</div>
+      <div class="seg">${dirs.map(([d, t]) => `<button data-act="set-dir" data-v="${d}" aria-pressed="${S.sel.dir === d}">${t}</button>`).join("")}</div>
+    </section>
+    <button class="btn-primary btn-block" style="font-size:1.15rem;min-height:56px" data-act="start" ${S.sel.lists.length ? "" : "disabled"}>Start rondje</button>
+    <p class="small muted">Goed = punten erbij. Fout bij Kiezen of Typen = een paar punten eraf, nooit onder nul. 5 goed op rij = dubbele punten. Een woord dat je eerst fout had en nu 3 keer goed hebt = 15 bonuspunten.${capLeft !== null && capLeft > 0 ? ` Vandaag kun je nog ${capLeft} punten verdienen.` : ""}</p>
+    ${p.claims?.length ? `<section class="stack"><div class="label">Verdiende prijzen</div><ul class="history small">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></section>` : ""}
+    ${!back ? `<div class="footer small muted"><button class="linkbtn" data-act="ask-logout">Afmelden</button></div>` : ""}
+  </div></div>`;
+}
+
+/* ---------- oefenen ---------- */
+const wkey = (w, lang) => (lang || "") + ":" + String(w.vt || "").trim().toLowerCase();
+const ARTICLES = /^(le|la|les|un|une|des|du|der|die|das|den|dem|ein|eine|einen|the|a|an|to|el|los|las|una|de|het|een)\s+|^l'/i;
+function norm(s) { return String(s || "").toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, " ").replace(/[.!?;:]+$/g, "").trim(); }
+function noAccents(s) { return norm(s).replace(/ß/g, "ss").normalize("NFD").replace(/[̀-ͯ]/g, ""); }
+function variants(answer) {
+  const base = String(answer || ""), out = new Set();
+  const parts = base.split(/\s*[\/;]\s*|\s*,\s*(?=\S)/).filter(Boolean);
+  for (const p of parts.concat([base])) { out.add(norm(p)); out.add(norm(p.replace(/\([^)]*\)/g, ""))); out.add(norm(p.replace(/[()]/g, ""))); }
+  return [...out].filter(Boolean);
+}
+function check(typed, answer) {
+  const t = norm(typed); if (!t) return "bad";
+  const vs = variants(answer);
+  if (vs.includes(t)) return "good";
+  if (vs.some(v => noAccents(v) === noAccents(t))) return "near-accent";
+  if (vs.some(v => noAccents(v.replace(ARTICLES, "")) === noAccents(t.replace(ARTICLES, "")))) return "near-article";
+  return "bad";
+}
+function buildQueue(kid) {
+  const p = prog(kid), lang = S.sel.lang, words = [];
+  for (const id of S.sel.lists) for (const w of (S.lists[id]?.words || [])) if (w.nl && w.vt) words.push(w);
+  const uniq = [...new Map(words.map(w => [norm(w.vt) + "|" + norm(w.nl), w])).values()];
+  const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: st.m ? 1 : 3 + (st.w || 0) * 2 }; });
+  const n = Math.min(10, pool.length), out = [];
+  while (out.length < n && pool.length) {
+    const sum = pool.reduce((s, x) => s + x.weight, 0); let r = Math.random() * sum, i = 0;
+    for (; i < pool.length; i++) { r -= pool[i].weight; if (r <= 0) break; }
+    out.push(pool.splice(Math.min(i, pool.length - 1), 1)[0].w);
+  }
+  return { all: uniq, queue: out.map(w => ({ w, dir: S.sel.dir === "mix" ? pick(["nl2vt", "vt2nl"]) : S.sel.dir })) };
+}
+function startPractice() {
+  const { all, queue } = buildQueue(S.kidId);
+  if (!queue.length) { toast("Deze lijst heeft nog geen woorden"); return; }
+  let mode = S.sel.mode;
+  if (mode === "mc" && all.length < 4) { mode = "type"; toast("Te weinig woorden om te kiezen, we gaan typen"); }
+  S.practice = { lang: S.sel.lang, mode, all, queue, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false };
+  prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
+}
+function cur() { const P = S.practice, q = P.queue[P.i]; return { q, prompt: q.dir === "nl2vt" ? q.w.nl : q.w.vt, answer: q.dir === "nl2vt" ? q.w.vt : q.w.nl }; }
+function prepQ() {
+  const P = S.practice; P.state = "ask"; P.fb = null; P.flipped = false; P.hint = false;
+  if (P.mode === "mc") {
+    const { q, answer } = cur(), field = q.dir === "nl2vt" ? "vt" : "nl";
+    const others = shuffle(P.all.filter(w => norm(w[field]) !== norm(answer))).slice(0, 3).map(w => w[field]);
+    P.choices = shuffle([answer, ...others]);
+  }
+}
+const BASE = { flash: { good: 2, bad: 0 }, mc: { good: 5, bad: -1 }, type: { good: 10, near: 6, bad: -2 } };
+function award(result) {
+  const P = S.practice, kid = S.kidId, p = prog(kid), { q } = cur();
+  const key = wkey(q.w, P.lang), st = (p.words[key] ||= { s: 0, c: 0, w: 0 });
+  const ok = result !== "bad";
+  let delta = ok ? (result === "near" ? BASE[P.mode].near : BASE[P.mode].good) : BASE[P.mode].bad;
+  const notes = [];
+  if (ok) {
+    P.streak++; P.best = Math.max(P.best, P.streak); P.good++;
+    if (st.m && delta > 0) delta = Math.ceil(delta / 2);
+    if (P.streak >= 5 && delta > 0) { delta *= 2; notes.push(`🔥 ${P.streak} op rij: dubbele punten`); }
+    st.s++; st.c++;
+    if (st.s >= 3 && !st.m) {
+      st.m = true; P.mastered++;
+      if (st.w > 0 && !st.b) { st.b = true; delta += 15; notes.push("Comeback-bonus +15: dit woord ken je nu!"); }
+      else notes.push("Dit woord ken je nu!");
+    }
+  } else { P.streak = 0; P.bad++; st.s = 0; st.w++; if (st.m && P.mode !== "flash") st.m = false; }
+  if (settings().dailyCap > 0) {
+    if (p.day?.d !== today()) p.day = { d: today(), e: 0 };
+    const left = Math.max(0, settings().dailyCap - p.day.e);
+    if (left === 0) {
+      delta = 0;
+      if (!P.capped) { notes.push("Dagmaximum bereikt. Oefenen mag nog, maar punten tellen pas morgen weer."); P.capped = true; }
+    } else if (delta > left) { delta = left; notes.push("Nu heb je het dagmaximum gehaald! Morgen weer punten."); P.capped = true; }
+    if (delta > 0) p.day.e += delta;
+  }
+  const before = p.points;
+  p.points = Math.max(0, p.points + delta);
+  const real = p.points - before;
+  if (real > 0) p.total += real;
+  p.teamEarned = Math.max(0, (p.teamEarned || 0) + real);
+  p.bestStreak = Math.max(p.bestStreak || 0, P.best);
+  P.pts += real;
+  saveProgress(kid);
+  return { delta: real, notes };
+}
+function answer(result, given) {
+  const P = S.practice; if (P.state !== "ask") return;
+  const L = LANGS[P.lang] || LANGS.en;
+  let kind = result, msg;
+  if (result === "near-accent") { kind = "near"; msg = "Bijna! Let op de accenten of de ß."; }
+  else if (result === "near-article") { kind = "near"; msg = "Bijna! Vergeet het lidwoord niet."; }
+  else if (result === "good" && P.hint && P.mode === "type") { kind = "near"; msg = "Goed, met hint."; }
+  else if (result === "good") msg = pick(L.good.concat(["Goed zo!", "Knap!"]));
+  else msg = pick(["Helaas", "Net niet", "Oeps"]);
+  const r = award(kind === "near" ? "near" : kind === "good" ? "good" : "bad");
+  P.state = "answered"; P.fb = { kind: kind === "good" ? "ok" : kind === "near" ? "near" : "no", msg, delta: r.delta, notes: r.notes, given };
+  render();
+  if (kind === "good" && !r.notes.length && P.mode === "mc") { clearTimeout(P.t); P.t = setTimeout(() => { if (S.practice === P && P.state === "answered") next(); }, 1100); }
+  else document.querySelector('[data-act="next"]')?.focus();
+}
+function next() {
+  const P = S.practice; clearTimeout(P.t);
+  if (P.i + 1 >= P.queue.length) { S.view = "done"; render(); celebrate(P.good >= P.queue.length * 0.7 ? 140 : 60); return; }
+  P.i++; prepQ(); render(); focusAnswer();
+}
+function hintText(ans) {
+  const first = String(ans).split(/\s*[\/;]\s*/)[0].trim();
+  const m = first.match(ARTICLES), art = m ? m[0] : "";
+  return art + first.slice(art.length, art.length + 2) + "…";
+}
+function focusAnswer() { document.getElementById("ans")?.focus(); }
+
+function viewPractice() {
+  const P = S.practice, k = kidById(S.kidId), L = LANGS[P.lang] || LANGS.en, { q, prompt, answer: ans } = cur();
+  const toLang = q.dir === "nl2vt" ? L.name : "Nederlands";
+  let body = "";
+  if (P.mode === "flash") {
+    const back = `<div class="flip pop"><div><div class="muted small">${esc(prompt)}</div><div class="qword">${esc(ans)}</div></div></div>`;
+    body = P.state === "ask" && !P.flipped
+      ? `<div class="flip"><div class="qword">${esc(prompt)}</div></div><button class="btn-primary btn-block" data-act="flip">Draai om</button>`
+      : P.state === "ask" ? back + `<div class="grid2"><button class="btn-ghost" data-act="flash-no">Wist ik nog niet</button><button class="btn-primary" data-act="flash-yes">Wist ik!</button></div>` : back;
+  } else if (P.mode === "mc") {
+    body = `<div class="qword">${esc(prompt)}</div><div class="choices">${P.choices.map((c, i) => {
+      let cls = "";
+      if (P.state === "answered") { if (norm(c) === norm(ans)) cls = "ok"; else if (P.fb?.given === c) cls = "no"; }
+      return `<button class="choice ${cls}" data-act="choose" data-i="${i}" ${P.state === "answered" ? "disabled" : ""}>${esc(c)}</button>`;
+    }).join("")}</div>`;
+  } else {
+    const keys = q.dir === "nl2vt" ? L.keys : [];
+    body = `<div class="qword">${esc(prompt)}</div>
+      <form data-form="type" class="stack" autocomplete="off">
+        <input id="ans" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Typ in het ${esc(toLang)}" ${P.state === "answered" ? "disabled" : ""} value="${esc(P.fb?.given || "")}">
+        ${keys.length && P.state === "ask" ? `<div class="keys">${keys.map(c => `<button type="button" data-act="key" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
+        ${P.state === "ask" ? `<div class="grid2"><button type="button" class="btn-ghost" data-act="hint" ${P.hint ? "disabled" : ""}>${P.hint ? `Hint: ${esc(hintText(ans))}` : "Hint"}</button><button class="btn-primary" type="submit">Check</button></div>` : ""}
+      </form>`;
+  }
+  const fb = P.fb ? `<div class="fb ${P.fb.kind} pop">${esc(P.fb.msg)} <span class="pts-pop">${P.fb.delta > 0 ? "+" + P.fb.delta : P.fb.delta < 0 ? P.fb.delta : ""}</span>
+      ${P.fb.kind !== "ok" ? `<span class="ans">Het juiste antwoord: <b>${esc(ans)}</b></span>` : ""}
+      ${P.fb.notes.map(n => `<span class="ans">${esc(n)}</span>`).join("")}</div>` : "";
+  return `<div ${kidStyle(k)} class="stack-lg">
+    <div class="top"><button class="btn-ghost btn-sm" data-act="quit">Stoppen</button><span class="num">${esc(L.code)} · ${P.i + 1} / ${P.queue.length}</span><span class="num" style="color:var(--kid)">${P.pts > 0 ? "+" : ""}${P.pts}</span></div>
+    <div class="pbar"><div class="bar"><i style="width:${pct(P.i + (P.state === "answered" ? 1 : 0), P.queue.length)}%"></i></div>${P.streak >= 2 ? `<span class="streak">🔥 ${P.streak}</span>` : ""}</div>
+    <div class="qcard">
+      <div class="label">${P.mode === "flash" ? "Weet je het?" : `Vertaal naar het ${esc(toLang)}`}</div>
+      ${body}${fb}
+      ${P.state === "answered" ? `<button class="btn-primary btn-block" data-act="next">${P.i + 1 >= P.queue.length ? "Klaar!" : "Volgende"}</button>` : ""}
+    </div>
+  </div>`;
+}
+function viewDone() {
+  const P = S.practice, k = kidById(S.kidId), p = prog(k.id);
+  const remaining = Math.max(0, k.goal - p.points), score = P.good / P.queue.length;
+  const title = score === 1 ? "Foutloos!" : score >= .7 ? "Goed gedaan!" : "Lekker geoefend!";
+  return `<div ${kidStyle(k)} class="stack-lg">${topBar("", "kid")}
+    <div class="card stack" style="text-align:center">
+      <h1>${title}</h1>
+      <div><span class="num bigpts" style="color:var(--kid)">${P.pts > 0 ? "+" : ""}${P.pts}</span> <span class="muted">punten</span></div>
+      <p>${P.good} van de ${P.queue.length} goed${P.best >= 3 ? ` · langste reeks ${P.best}` : ""}${P.mastered ? ` · ${P.mastered} ${P.mastered === 1 ? "woord" : "woorden"} nu gekend` : ""}</p>
+      <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
+      <p class="small">${remaining ? `Nog ${remaining} punten tot ${esc(k.prize)}` : "Je pot is vol! Claim je prijs."}</p>
+    </div>
+    <div class="grid2"><button class="btn-ghost" data-act="kid">Terug</button><button class="btn-primary" data-act="start">Nog een rondje</button></div>
+  </div>`;
+}
+
+/* ---------- beheer (alleen ouders) ---------- */
+function viewParent() {
+  const st = settings(), dis = S.busy ? "disabled" : "";
+  const tabs = [["kids", "Kinderen"], ["lists", "Woordenlijsten"], ["settings", "Instellingen"]];
+  let body = "";
+  if (S.parentTab === "kids") {
+    body = S.kids.map(k => {
+      const p = prog(k.id);
+      return `<div class="card stack" ${kidStyle(k)}>
+        <div class="row between"><div class="row">${avatarHtml(k, 40)}<h3>${esc(k.name)}</h3></div><span class="num">${p.points} pt</span></div>
+        <div class="grid2">
+          <div class="field"><label class="label" for="n-${k.id}">Naam</label><input id="n-${k.id}" value="${esc(k.name)}" maxlength="30"></div>
+          <div class="field"><label class="label" for="g-${k.id}">Punten nodig</label><input id="g-${k.id}" type="number" min="10" step="10" inputmode="numeric" value="${k.goal}"></div>
+        </div>
+        <div class="field"><label class="label" for="pr-${k.id}">Prijs</label><input id="pr-${k.id}" value="${esc(k.prize)}" maxlength="80"></div>
+        <div class="field"><span class="label">Vakken</span><div class="langchecks">${Object.entries(LANGS).map(([c, L]) => `<label><input type="checkbox" id="lg-${k.id}-${c}" ${k.langs?.includes(c) ? "checked" : ""}> ${L.name}</label>`).join("")}</div></div>
+        <div class="field"><span class="label">Kleur</span><div class="swatches">${Array.from({ length: COLORS }, (_, i) => `<button type="button" data-act="color" data-id="${k.id}" data-v="${i}" aria-pressed="${(k.color || 0) === i}" style="background:var(--c${i})" aria-label="Kleur ${i + 1}"></button>`).join("")}</div></div>
+        <div class="field"><span class="label">Plaatje ${k.photo ? "(nu een eigen foto)" : ""}</span><div class="avatars">${AVATARS.map(a => `<button type="button" data-act="avatar" data-id="${k.id}" data-v="${a}" aria-pressed="${!k.photo && k.avatar === a}" aria-label="Kies ${a}">${a}</button>`).join("")}</div>
+          <p class="small muted">${esc(k.name)} kan zelf een foto kiezen door in het eigen scherm op het plaatje te tikken.${k.photo ? " Een plaatje hier kiezen haalt de foto weg." : ""}</p></div>
+        <div class="row"><span class="label">Punten</span>
+          <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="-10" ${dis}>−10</button>
+          <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="10" ${dis}>+10</button>
+          <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="50" ${dis}>+50</button>
+          <button class="btn-sm btn-danger" data-act="adj-reset" data-id="${k.id}" ${dis}>Op 0</button></div>
+        ${p.claims?.length ? `<div class="small"><span class="label">Gekregen prijzen</span><ul class="history">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></div>` : ""}
+        <div class="grid2"><button class="btn-danger" data-act="del-kid" data-id="${k.id}" ${dis}>${S.confirmDel === k.id ? "Echt verwijderen?" : "Verwijderen"}</button><button class="btn-primary" data-act="save-kid" data-id="${k.id}" ${dis}>Opslaan</button></div>
+      </div>`;
+    }).join("") + `<button class="btn-block" data-act="add-kid" ${dis}>+ Kind toevoegen</button>`;
+  } else if (S.parentTab === "lists") {
+    const used = [...new Set(S.kids.flatMap(k => k.langs || []).concat(Object.values(S.lists).map(l => l.lang)))].filter(l => LANGS[l]);
+    body = (used.length ? used : ["en"]).map(lang => {
+      const L = LANGS[lang], ls = Object.values(S.lists).filter(l => l.lang === lang).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      return `<div class="card stack">
+        <div class="row between"><h3>${esc(L.name)}</h3><button class="btn-primary btn-sm" style="--kid:var(--accent)" data-act="new-list" data-lang="${lang}">+ Nieuwe lijst</button></div>
+        <div>${ls.length ? ls.map(l => `<div class="lrow"><div class="t"><b>${esc(l.title)}</b><span class="small muted">${l.words?.length || 0} woorden · ${l.kid_id ? esc(kidById(l.kid_id)?.name || "?") : "alle kinderen"}${l.active === false ? " · verborgen" : ""}</span></div>
+          <button class="btn-sm btn-ghost" data-act="toggle-active" data-id="${l.id}" ${dis}>${l.active === false ? "Tonen" : "Verbergen"}</button>
+          <button class="btn-sm" data-act="edit-list" data-id="${l.id}">Bewerk</button></div>`).join("") : `<p class="small muted">Nog geen lijsten.</p>`}</div>
+      </div>`;
+    }).join("") + `<p class="small muted">Tip: verberg oude lijsten na de toets, dan oefenen ze alleen wat nu belangrijk is.</p>`;
+  } else {
+    const t = st.team;
+    body = `<div class="card stack"><h3>Gezinscode voor de kinderen</h3>
+        <div class="code">${esc(S.family.join_code)}</div>
+        <p class="small muted">Op de telefoon van een kind: open <b>${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>, tik op "Ik heb een gezinscode" en vul deze code in. Of stuur deze link:</p>
+        <div class="row"><input id="joinlink" readonly value="${esc(SITE + "#code=" + S.family.join_code)}"><button class="btn-sm" data-act="copy" data-target="joinlink">Kopieer</button></div></div>
+      <div class="card stack"><h3>Oudercode</h3>
+        <div class="code">${esc(S.family.parent_code)}</div>
+        <p class="small muted">Voor je partner: maak een eigen account en vul deze code in. Geef hem niet aan de kinderen.</p>
+        <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt nieuwe codes maken?" : "Nieuwe codes maken"}</button></div>
+      <div class="card stack"><h3>Gezin</h3>
+        <div class="field"><label class="label" for="fam-name">Naam</label><input id="fam-name" value="${esc(S.family.name)}" maxlength="40"></div>
+        <div class="field"><label class="label" for="cap">Maximaal te verdienen punten per kind per dag (0 = geen maximum)</label><input id="cap" type="number" min="0" step="10" inputmode="numeric" value="${st.dailyCap}"></div>
+        <h3>Samen-pot</h3>
+        <label class="switch"><input type="checkbox" id="t-on" ${t.enabled ? "checked" : ""}> Samen-pot gebruiken (bij 2 of meer kinderen)</label>
+        <div class="grid2"><div class="field"><label class="label" for="t-prize">Samen-prijs</label><input id="t-prize" value="${esc(t.prize)}"></div>
+        <div class="field"><label class="label" for="t-goal">Punten nodig (samen)</label><input id="t-goal" type="number" min="10" step="10" inputmode="numeric" value="${t.goal}"></div></div>
+        <div class="row between"><p class="small muted">Nu in de pot: ${teamPot()} punten.</p><button class="btn-sm btn-danger" data-act="reset-team" ${dis}>${S.confirmTeam ? "Echt op 0?" : "Samen-pot op 0"}</button></div>
+        <button class="btn-primary" style="--kid:var(--accent)" data-act="save-settings" ${dis}>Opslaan</button></div>
+      <div class="card stack"><h3>Pincode voor prijzen</h3>
+        <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt.</p>
+        <div class="grid2"><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="Nieuwe code (4-8 cijfers)" aria-label="Nieuwe pincode"><button data-act="save-pin" ${dis}>Wijzig code</button></div></div>
+      <div class="card stack"><h3>Telefoons van de kinderen</h3>
+        <p class="small muted">Nu aangemeld: ${S.deviceCount ?? "…"} ${S.deviceCount === 1 ? "telefoon" : "telefoons"}.</p>
+        <button class="btn-sm btn-danger" data-act="kick-devices" ${dis}>${S.confirmKick ? "Echt allemaal afmelden?" : "Alle kindertelefoons afmelden"}</button></div>
+      <details class="card"><summary>Overzetten uit de Google-versie</summary>
+        <div class="stack" style="margin-top:10px">
+          <p class="small muted">Open je Google Sheet "Woordjespot", ga naar het tabblad <b>data</b>, selecteer kolom A en B (klik op de letter A, houd Shift ingedrukt en klik op B), kopieer met Ctrl + C en plak hieronder.</p>
+          <textarea id="gimport" placeholder="Plak hier kolom A en B uit het tabblad data"></textarea>
+          <button data-act="g-import" ${dis}>Overzetten</button>
+        </div></details>
+      <div class="footer"><button class="linkbtn" data-act="ask-logout">Uitloggen</button></div>`;
+  }
+  return `<div style="--kid:var(--accent)">` + topBar("Beheer", "home") + `<div class="stack-lg">
+    <div class="ptabs">${tabs.map(([t, n]) => `<button class="btn-sm" data-act="ptab" data-v="${t}" aria-pressed="${S.parentTab === t}">${n}</button>`).join("")}</div>
+    ${body}</div></div>`;
+}
+
+function openEdit(id, imp) {
+  if (id) {
+    const l = S.lists[id];
+    S.edit = { id, kid: l.kid_id || "", lang: l.lang, title: l.title, words: clone(l.words || []), active: l.active };
+  } else {
+    const lang = imp?.lang || S.newLang || "en";
+    const who = S.kids.filter(k => k.langs?.includes(lang));
+    S.edit = { id: null, kid: who.length === 1 ? who[0].id : "", lang, title: imp?.title || "", words: imp?.words?.length ? imp.words : [{ nl: "", vt: "" }], active: true, imported: !!imp };
+  }
+  S.view = "edit"; render(); scrollTo(0, 0);
+}
+function viewEdit() {
+  const E = S.edit, L = LANGS[E.lang] || LANGS.en, isNew = !E.id;
+  return `<div style="--kid:var(--accent)">` + topBar(isNew ? "Nieuwe lijst" : "Lijst bewerken", "parent") + `<div class="stack-lg">
+    ${E.imported ? `<div class="card small"><b>${E.words.length} woordjes klaargezet vanuit de scanner.</b> Kijk ze even na, kies voor wie de lijst is en tik op Opslaan.</div>` : ""}
+    <div class="field"><label class="label" for="ltitle">Naam van de lijst</label><input id="ltitle" value="${esc(E.title)}" placeholder="Bijv. ${esc(L.name)} H3 woordenlijst A" maxlength="80"></div>
+    <div class="grid2">
+      <div class="field"><label class="label" for="llang">Vak</label><select id="llang">${Object.entries(LANGS).map(([c, x]) => `<option value="${c}" ${E.lang === c ? "selected" : ""}>${x.name}</option>`).join("")}</select></div>
+      <div class="field"><label class="label" for="lkid">Voor wie</label><select id="lkid">${S.kids.map(k => `<option value="${k.id}" ${E.kid === k.id ? "selected" : ""}>${esc(k.name)}</option>`).join("")}<option value="" ${!E.kid ? "selected" : ""}>Alle kinderen</option></select></div>
+    </div>
+    <div class="card stack">
+      <h3>Woordjes plakken</h3>
+      <p class="small muted">Eén paar per regel, bijvoorbeeld <i>de hond = le chien</i>. Tabellen uit Word, Excel of de site van school plakken werkt ook.</p>
+      <textarea id="bulk" placeholder="de hond = le chien&#10;de kat = le chat"></textarea>
+      <div class="grid2"><button data-act="bulk-add">Toevoegen aan de lijst</button><button class="btn-ghost" data-act="bulk-swap">Toevoegen (talen omgedraaid)</button></div>
+      <details><summary class="small">Woordjes uit een foto halen met ChatGPT, Gemini of Copilot</summary>
+        <div class="stack" style="margin-top:8px"><p class="small muted">Maak in de AI-app een foto van de bladzijde, plak deze opdracht erbij en plak het antwoord hierboven.</p>
+        <div class="prompt-box" id="aiprompt">${esc(AI_PROMPT)}</div><button class="btn-sm" data-act="copy" data-target="aiprompt">Kopieer opdracht</button></div></details>
+    </div>
+    <div class="card stack">
+      <div class="row between"><h3>Woordjes (${E.words.length})</h3><button class="btn-sm" data-act="add-row">+ Rij</button></div>
+      <div style="overflow-x:auto"><table class="wtable"><thead><tr><th class="label" style="text-align:left">Nederlands</th><th class="label" style="text-align:left">${esc(L.name)}</th><th></th></tr></thead><tbody>
+      ${E.words.map((w, i) => `<tr><td><input id="wn-${i}" data-row="${i}" data-f="nl" value="${esc(w.nl)}" aria-label="Nederlands ${i + 1}"></td><td><input id="wv-${i}" data-row="${i}" data-f="vt" value="${esc(w.vt)}" aria-label="${esc(L.name)} ${i + 1}"></td><td><button class="btn-sm btn-ghost" data-act="del-row" data-i="${i}" aria-label="Verwijder rij">✕</button></td></tr>`).join("")}
+      </tbody></table></div>
+    </div>
+    <div class="grid2">${isNew ? `<button class="btn-ghost" data-act="parent">Annuleren</button>` : `<button class="btn-danger" data-act="del-list" ${S.busy ? "disabled" : ""}>${E.confirmDel ? "Echt verwijderen?" : "Lijst verwijderen"}</button>`}
+      <button class="btn-primary" data-act="save-list" ${S.busy ? "disabled" : ""}>${S.busy ? "Bezig…" : "Opslaan"}</button></div>
+  </div></div>`;
+}
+
+function modalHtml() {
+  const M = S.modal; if (!M) return "";
+  if (M.type === "pin") return `<div class="overlay" data-act="close-modal-bg"><form class="modal pop" data-form="pin">
+      <h3>${esc(M.title)}</h3><p class="small muted">${esc(M.text)}</p>
+      <input id="pin" class="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="Pincode">
+      ${M.err ? `<p class="err">${esc(M.err)}</p>` : ""}
+      <div class="grid2"><button type="button" class="btn-ghost" data-act="close-modal">Annuleer</button><button class="btn-primary" style="--kid:var(--accent)" type="submit" ${M.busy ? "disabled" : ""}>${M.busy ? "…" : "OK"}</button></div>
+    </form></div>`;
+  if (M.type === "confirm") return `<div class="overlay" data-act="close-modal-bg"><div class="modal pop">
+      <h3>${esc(M.title)}</h3><p>${esc(M.text)}</p>
+      <div class="grid2"><button class="btn-ghost" data-act="close-modal">Annuleer</button><button class="btn-primary" style="--kid:var(--accent)" data-act="modal-ok">${esc(M.ok || "OK")}</button></div></div></div>`;
+  if (M.type === "info") return `<div class="overlay"><div class="modal pop" style="text-align:center"><h2>${esc(M.title)}</h2><p>${esc(M.text)}</p><button class="btn-primary" style="--kid:var(--gold);color:#1a1209" data-act="close-modal">Joepie!</button></div></div>`;
+  return "";
+}
+
+function render() {
+  const v = S.view;
+  const html = v === "loading" ? `<div class="welcome-hero">${brandMark()}<div class="loading"><span class="spin"></span> Even laden…</div></div>`
+    : v === "error" ? topBar() + `<div class="card stack"><h3>Er ging iets mis</h3><p class="muted">${esc(S.err)}</p><button class="btn-primary" style="--kid:var(--accent)" data-act="retry">Opnieuw proberen</button></div>`
+    : v === "welcome" ? viewWelcome() : v === "join" ? viewJoin() : v === "auth" ? viewAuth() : v === "setup" ? viewSetup()
+    : v === "kid" ? viewKid() : v === "practice" ? viewPractice() : v === "done" ? viewDone()
+    : v === "parent" ? viewParent() : v === "edit" ? viewEdit() : viewHome();
+  $app.innerHTML = html + modalHtml();
+  if (S.modal?.type === "pin") document.getElementById("pin")?.focus();
+}
+
+/* ---------- prijzen ---------- */
+async function claimKid() {
+  const k = kidById(S.kidId); if (!k) return;
+  const doClaim = async pin => {
+    await waitSaved(k.id);
+    const { data, error } = await sb.rpc("claim_prize", { p_kid: k.id, p_pin: pin || null });
+    if (error) throw error;
+    await loadAll();
+    S.modal = { type: "info", title: "Gefeliciteerd!", text: `${k.name} krijgt: ${data?.prize || k.prize}` }; render(); celebrate(220);
+  };
+  if (isParent()) { S.modal = { type: "confirm", title: "Prijs geven", text: `${k.name} krijgt: ${k.prize}. De spaarpot gaat ${k.goal} punten omlaag.`, ok: "Geef de prijs", onOk: () => doClaim().catch(e => { toast(errMsg(e)); render(); }) }; render(); }
+  else askPin("Prijs bevestigen", `Papa of mama: vul de pincode in om ${k.name} de prijs te geven.`, doClaim);
+}
+async function claimTeam() {
+  const t = settings().team;
+  const doClaim = async pin => {
+    const { error } = await sb.rpc("claim_team", { p_pin: pin || null }); if (error) throw error;
+    await loadAll();
+    S.modal = { type: "info", title: "Samen gelukt!", text: `Jullie krijgen: ${t.prize}` }; render(); celebrate(240);
+  };
+  if (isParent()) { S.modal = { type: "confirm", title: "Samen-prijs geven", text: `Jullie krijgen: ${t.prize}.`, ok: "Geef de prijs", onOk: () => doClaim().catch(e => { toast(errMsg(e)); render(); }) }; render(); }
+  else askPin("Samen-prijs bevestigen", "Vul de pincode in om de samen-prijs te geven.", doClaim);
+}
+function askPin(title, text, onOk) { S.modal = { type: "pin", title, text, onOk }; render(); }
+
+/* ---------- eigen foto ---------- */
+async function photoToDataUrl(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const size = 200, c = document.createElement("canvas"); c.width = c.height = size;
+    const s = Math.min(img.naturalWidth, img.naturalHeight);
+    c.getContext("2d").drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+    for (let q = 0.85; q > 0.3; q -= 0.15) { const d = c.toDataURL("image/jpeg", q); if (d.length < 50000) return d; }
+    throw new Error("Deze foto is te groot");
+  } finally { URL.revokeObjectURL(url); }
+}
+document.getElementById("photo-in").addEventListener("change", async e => {
+  const f = e.target.files?.[0]; e.target.value = "";
+  const k = kidById(S.kidId); if (!f || !k) return;
+  S.photoBusy = true; render();
+  try {
+    const src = await photoToDataUrl(f);
+    const { error } = await sb.rpc("set_kid_photo", { p_kid: k.id, p_photo: src }); if (error) throw error;
+    k.photo = src; toast("Nieuw plaatje opgeslagen");
+  } catch (err) { toast(errMsg(err)); }
+  finally { S.photoBusy = false; render(); }
+});
+
+/* ---------- confetti ---------- */
+function celebrate(n) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const cv = document.getElementById("fx"), ctx = cv.getContext("2d");
+  cv.hidden = false; cv.width = innerWidth; cv.height = innerHeight;
+  const cs = getComputedStyle(document.documentElement);
+  const cols = ["--accent", "--gold", "--c0", "--c1", "--c2", "--nut"].map(v => cs.getPropertyValue(v).trim() || "#e8a317");
+  const parts = Array.from({ length: n }, () => ({ x: innerWidth / 2 + (Math.random() - .5) * 80, y: innerHeight * .35, vx: (Math.random() - .5) * 12, vy: -Math.random() * 12 - 4, r: Math.random() * 6 + 3, c: pick(cols), round: Math.random() < .4, a: Math.random() * 6 }));
+  let f = 0;
+  (function tick() {
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    for (const p of parts) { p.vy += .35; p.x += p.vx; p.y += p.vy; p.a += .1; ctx.fillStyle = p.c; ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a);
+      if (p.round) { ctx.beginPath(); ctx.arc(0, 0, p.r, 0, 7); ctx.fill(); } else ctx.fillRect(-p.r, -p.r / 2, p.r * 2, p.r); ctx.restore(); }
+    if (++f < 110) requestAnimationFrame(tick); else { ctx.clearRect(0, 0, cv.width, cv.height); cv.hidden = true; }
+  })();
+}
+
+/* ---------- plakken: woordparen herkennen ---------- */
+function parsePairs(text) {
+  return String(text || "").split(/\r?\n/).map(line => {
+    line = line.replace(/^\s*(?:[-•*]|\d+[.)])\s+/, "").trim();
+    if (!line) return null;
+    let parts = line.split(/\s*=\s*/);
+    if (parts.length < 2) parts = line.split(/\t+/);
+    if (parts.length < 2) parts = line.split(/\s+[-–—]\s+/);
+    if (parts.length < 2) parts = line.split(/\s+:\s+/);
+    if (parts.length < 2) return null;
+    const nl = parts[0].trim(), vt = parts.slice(1).join(" ").trim();
+    return nl && vt ? { nl, vt } : null;
+  }).filter(Boolean);
+}
+function collectEdit() {
+  const E = S.edit; if (!E) return;
+  const g = id => document.getElementById(id);
+  if (g("ltitle")) E.title = g("ltitle").value;
+  if (g("llang")) E.lang = g("llang").value;
+  if (g("lkid")) E.kid = g("lkid").value;
+  document.querySelectorAll("[data-row]").forEach(inp => { const w = E.words[+inp.dataset.row]; if (w) w[inp.dataset.f] = inp.value; });
+}
+function readKidForm(k) {
+  const g = id => document.getElementById(id);
+  if (!g("n-" + k.id)) return;
+  k.name = g("n-" + k.id).value.trim() || k.name;
+  k.prize = g("pr-" + k.id).value.trim();
+  k.goal = Math.max(10, Math.round(+g("g-" + k.id).value || k.goal));
+  const langs = Object.keys(LANGS).filter(c => g(`lg-${k.id}-${c}`)?.checked);
+  if (langs.length) k.langs = langs;
+}
+async function setPoints(k, pts) {
+  const d = clone(prog(k.id));
+  pts = Math.max(0, Math.round(pts));
+  d.teamEarned = Math.max(0, (d.teamEarned || 0) + (pts - (d.points || 0)));
+  d.points = pts;
+  if (pts === 0) d.day = { d: "", e: 0 };
+  const { data, error } = await sb.rpc("parent_set_progress", { p_kid: k.id, p_data: d });
+  if (error) throw error;
+  S.progress[k.id] = { data: d, rev: data || 0 };
+}
+
+/* ---------- overzetten uit de Google-versie ---------- */
+async function googleImport(text) {
+  const rows = {};
+  for (const line of String(text).split(/\r?\n/)) {
+    const i = line.indexOf("\t"); if (i < 0) continue;
+    const key = line.slice(0, i).trim(); let val = line.slice(i + 1).trim();
+    let obj = null;
+    try { obj = JSON.parse(val); } catch {
+      if (val.startsWith('"') && val.endsWith('"')) { try { obj = JSON.parse(val.slice(1, -1).replace(/""/g, '"')); } catch {} }
+    }
+    if (key && obj) rows[key] = obj;
+  }
+  const st = rows["app/settings"];
+  if (!st) throw new Error("Ik vind geen instellingen. Kopieer je beide kolommen A en B van het tabblad data?");
+  const order = st.kidOrder || Object.keys(st.kids || {});
+  const map = {};
+  let nKids = 0, nLists = 0;
+  for (const [i, key] of order.entries()) {
+    const ok = st.kids?.[key]; if (!ok) continue;
+    let k = S.kids.find(x => x.name.toLowerCase() === String(ok.name || key).toLowerCase());
+    const fields = { name: String(ok.name || key).slice(0, 30), langs: (ok.langs || (ok.lang ? [ok.lang] : ["en"])).filter(l => LANGS[l]), goal: Math.max(10, +ok.goal || 300), prize: String(ok.prize || "").slice(0, 80), avatar: ok.avatar || "🙂", color: i % COLORS, sort: i };
+    const photo = rows["avatar/" + key]?.src; if (photo) fields.photo = photo;
+    if (k) k = must(await sb.from("kids").update(fields).eq("id", k.id).select().single());
+    else k = must(await sb.from("kids").insert({ ...fields, family_id: S.family.id }).select().single());
+    map[key] = k.id; nKids++;
+    const pr = rows["progress/" + key];
+    if (pr) { const d = Object.assign(emptyProgress(), pr); delete d.adminRev; must(await sb.rpc("parent_set_progress", { p_kid: k.id, p_data: d })); }
+  }
+  for (const [key, l] of Object.entries(rows)) {
+    if (!key.startsWith("lists/") || key.startsWith("lists/voorbeeld-")) continue;
+    const kid = l.kid === "both" ? null : map[l.kid] || null;
+    must(await sb.from("lists").insert({ family_id: S.family.id, kid_id: kid, lang: LANGS[l.lang] ? l.lang : "en", title: String(l.title || "Woordenlijst").slice(0, 80), words: l.words || [], active: l.active !== false }));
+    nLists++;
+  }
+  const s = settings();
+  if (st.dailyCap !== undefined) s.dailyCap = +st.dailyCap || 0;
+  if (st.team) Object.assign(s.team, { enabled: !!st.team.enabled, goal: +st.team.goal || 800, prize: st.team.prize || s.team.prize, spent: +st.team.spent || 0 });
+  must(await sb.from("families").update({ settings: s }).eq("id", S.family.id));
+  await loadAll();
+  return `${nKids} ${nKids === 1 ? "kind" : "kinderen"} en ${nLists} ${nLists === 1 ? "lijst" : "lijsten"} overgezet`;
+}
+
+async function copyFrom(id) {
+  const el = document.getElementById(id); if (!el) return;
+  const text = el.value ?? el.textContent;
+  try { await navigator.clipboard.writeText(text); toast("Gekopieerd"); }
+  catch { if (el.select) el.select(); else { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } toast("Geselecteerd: kopieer met lang drukken of Ctrl + C"); }
+}
+
+/* ---------- klikken ---------- */
+$app.addEventListener("click", async e => {
+  const el = e.target.closest("[data-act]"); if (!el) return;
+  const a = el.dataset.act, id = el.dataset.id, k = id ? kidById(id) : null;
+  if (a !== "del-kid") S.confirmDel = null;
+  if (a !== "reset-team") S.confirmTeam = false;
+  if (a !== "new-codes") S.confirmCodes = false;
+  if (a !== "kick-devices") S.confirmKick = false;
+  switch (a) {
+    case "retry": S.view = "loading"; render(); route(); break;
+    case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;
+    case "go-join": S.view = "join"; render(); document.getElementById("jcode")?.focus(); break;
+    case "go-auth": S.view = "auth"; S.authMode = "login"; S.authMsg = null; render(); break;
+    case "auth-mode": S.authMode = el.dataset.v; S.authMsg = null; render(); break;
+    case "home": S.view = "home"; S.practice = null; render(); refresh(); break;
+    case "kid": S.view = "kid"; render(); refresh(); break;
+    case "pick-kid": S.kidId = id; lsSet("wp-kid", id); S.sel.lists = null; S.sel.lang = null; S.view = "kid"; render(); scrollTo(0, 0); break;
+    case "pick-photo": if (!S.photoBusy) document.getElementById("photo-in").click(); break;
+    case "set-lang": S.sel.lang = el.dataset.v; S.sel.lists = null; render(); break;
+    case "toggle-list": S.sel.lists = el.checked ? [...new Set([...S.sel.lists, id])] : S.sel.lists.filter(x => x !== id); render(); break;
+    case "set-mode": S.sel.mode = el.dataset.v; render(); break;
+    case "set-dir": S.sel.dir = el.dataset.v; render(); break;
+    case "start": startPractice(); break;
+    case "quit": S.view = "kid"; S.practice = null; render(); break;
+    case "flip": S.practice.flipped = true; render(); break;
+    case "flash-yes": answer("good"); break;
+    case "flash-no": answer("bad"); break;
+    case "choose": { const c = S.practice.choices[+el.dataset.i]; answer(norm(c) === norm(cur().answer) ? "good" : "bad", c); break; }
+    case "key": { const i = document.getElementById("ans"); if (i) { const s = i.selectionStart ?? i.value.length; i.value = i.value.slice(0, s) + el.dataset.c + i.value.slice(i.selectionEnd ?? s); i.focus(); i.setSelectionRange(s + el.dataset.c.length, s + el.dataset.c.length); } break; }
+    case "hint": { const v = document.getElementById("ans")?.value; S.practice.hint = true; render(); const j = document.getElementById("ans"); if (j) { j.value = v || ""; j.focus(); } break; }
+    case "next": next(); break;
+    case "claim-kid": claimKid(); break;
+    case "claim-team": claimTeam(); break;
+    case "open-parent": S.view = "parent"; render(); scrollTo(0, 0); break;
+    case "parent": S.view = "parent"; S.edit = null; render(); break;
+    case "ptab":
+      S.parentTab = el.dataset.v; render();
+      if (S.parentTab === "settings") { const r = await sb.from("members").select("user_id", { count: "exact", head: true }).eq("family_id", S.family.id).eq("role", "device"); S.deviceCount = r.count ?? 0; render(); }
+      break;
+    case "close-modal": S.modal = null; render(); break;
+    case "close-modal-bg": if (e.target === el) { S.modal = null; render(); } break;
+    case "modal-ok": { const cb = S.modal?.onOk; S.modal = null; render(); cb && cb(); break; }
+    case "ask-logout":
+      S.modal = { type: "confirm", title: isParent() ? "Uitloggen" : "Afmelden", ok: isParent() ? "Uitloggen" : "Afmelden",
+        text: isParent() ? "Je kunt later weer inloggen met je e-mailadres en wachtwoord." : "Je punten blijven bewaard. Om weer mee te doen heb je de gezinscode nodig.",
+        onOk: logout }; render(); break;
+    case "logout": logout(); break;
+    // beheer: kinderen
+    case "add-kid": await busy(async () => {
+      const used = new Set(S.kids.map(x => x.color));
+      const color = [...Array(COLORS).keys()].find(i => !used.has(i)) ?? S.kids.length % COLORS;
+      must(await sb.from("kids").insert({ family_id: S.family.id, name: "Nieuw kind", color, avatar: pick(AVATARS), langs: ["en"], sort: S.kids.length }));
+      await loadAll();
+    }, "Kind toegevoegd. Pas de naam en vakken aan en tik op Opslaan."); break;
+    case "color": readKidForm(k); k.color = +el.dataset.v; render(); break;
+    case "avatar": readKidForm(k); k.avatar = el.dataset.v; k.photo = null; render(); break;
+    case "save-kid": readKidForm(k); await busy(async () => {
+      must(await sb.from("kids").update({ name: k.name, prize: k.prize, goal: k.goal, langs: k.langs, color: k.color, avatar: k.avatar, photo: k.photo }).eq("id", k.id));
+      await loadAll();
+    }, "Opgeslagen"); break;
+    case "del-kid":
+      if (S.confirmDel !== id) { S.confirmDel = id; render(); break; }
+      S.confirmDel = null;
+      await busy(async () => { must(await sb.from("kids").delete().eq("id", id)); delete S.progress[id]; await loadAll(); }, "Verwijderd"); break;
+    case "adj": await busy(() => setPoints(k, prog(k.id).points + +el.dataset.v)); break;
+    case "adj-reset": await busy(() => setPoints(k, 0), "Punten en dagteller op 0 gezet"); break;
+    // beheer: lijsten
+    case "new-list": S.newLang = el.dataset.lang; openEdit(null); break;
+    case "edit-list": openEdit(id); break;
+    case "toggle-active": { const l = S.lists[id]; await busy(async () => { must(await sb.from("lists").update({ active: l.active === false }).eq("id", id)); await loadAll(); }); break; }
+    case "add-row": collectEdit(); S.edit.words.push({ nl: "", vt: "" }); render(); document.getElementById("wn-" + (S.edit.words.length - 1))?.focus(); break;
+    case "del-row": collectEdit(); S.edit.words.splice(+el.dataset.i, 1); render(); break;
+    case "bulk-add": case "bulk-swap": {
+      collectEdit();
+      let add = parsePairs(document.getElementById("bulk").value);
+      if (a === "bulk-swap") add = add.map(w => ({ nl: w.vt, vt: w.nl }));
+      S.edit.words = S.edit.words.filter(w => w.nl || w.vt).concat(add);
+      toast(add.length ? `${add.length} woordjes toegevoegd. Vergeet niet op te slaan.` : "Geen woordparen gevonden. Zet een = tussen de woorden."); render(); break; }
+    case "save-list": {
+      collectEdit(); const E = S.edit;
+      const words = E.words.map(w => ({ nl: String(w.nl).trim(), vt: String(w.vt).trim() })).filter(w => w.nl && w.vt);
+      if (!words.length) { toast("Vul minstens één woordpaar in"); break; }
+      const row = { family_id: S.family.id, kid_id: E.kid || null, lang: E.lang, title: E.title.trim() || "Woordenlijst " + today(), words, active: E.active !== false };
+      const ok = await busy(async () => {
+        if (E.id) must(await sb.from("lists").update(row).eq("id", E.id)); else must(await sb.from("lists").insert(row));
+        await loadAll();
+      }, "Lijst opgeslagen");
+      if (ok) { S.edit = null; S.view = "parent"; S.parentTab = "lists"; render(); }
+      break; }
+    case "del-list": {
+      const E = S.edit; if (!E.confirmDel) { collectEdit(); E.confirmDel = true; render(); break; }
+      const ok = await busy(async () => { must(await sb.from("lists").delete().eq("id", E.id)); await loadAll(); }, "Lijst verwijderd");
+      if (ok) { S.edit = null; S.view = "parent"; render(); }
+      break; }
+    // beheer: instellingen
+    case "copy": copyFrom(el.dataset.target); break;
+    case "save-settings": {
+      const g = x => document.getElementById(x), s = settings();
+      s.dailyCap = Math.max(0, Math.round(+g("cap").value || 0));
+      Object.assign(s.team, { enabled: g("t-on").checked, prize: g("t-prize").value.trim() || s.team.prize, goal: Math.max(10, Math.round(+g("t-goal").value || 800)) });
+      const name = g("fam-name").value.trim() || S.family.name;
+      await busy(async () => { must(await sb.from("families").update({ name, settings: s }).eq("id", S.family.id)); await loadAll(); }, "Opgeslagen"); break; }
+    case "reset-team":
+      if (!S.confirmTeam) { S.confirmTeam = true; render(); break; }
+      S.confirmTeam = false; await busy(async () => { must(await sb.rpc("reset_team")); await loadAll(); }, "Samen-pot op 0 gezet"); break;
+    case "save-pin": {
+      const v = document.getElementById("newpin").value.trim();
+      if (!/^\d{4,8}$/.test(v)) { toast("Kies 4 tot 8 cijfers"); break; }
+      await busy(async () => must(await sb.rpc("set_pin", { p_pin: v })), "Pincode gewijzigd"); break; }
+    case "new-codes":
+      if (!S.confirmCodes) { S.confirmCodes = true; render(); break; }
+      S.confirmCodes = false; await busy(async () => { must(await sb.rpc("new_codes")); await loadAll(); }, "Nieuwe codes gemaakt. Telefoons die al meedoen blijven aangemeld."); break;
+    case "kick-devices":
+      if (!S.confirmKick) { S.confirmKick = true; render(); break; }
+      S.confirmKick = false;
+      await busy(async () => { must(await sb.from("members").delete().eq("family_id", S.family.id).eq("role", "device")); S.deviceCount = 0; }, "Alle kindertelefoons zijn afgemeld"); break;
+    case "g-import": {
+      const txt = document.getElementById("gimport").value;
+      if (!txt.trim()) { toast("Plak eerst kolom A en B uit het tabblad data"); break; }
+      S.busy = true; render();
+      try { toast(await googleImport(txt)); } catch (err) { toast(errMsg(err)); }
+      finally { S.busy = false; render(); }
+      break; }
+  }
+});
+
+async function logout() {
+  try {
+    if (!isParent() && S.session) await sb.from("members").delete().eq("user_id", S.session.user.id);
+    await sb.auth.signOut();
+  } catch {}
+  Object.assign(S, { session: null, member: null, family: null, kids: [], lists: {}, progress: {}, view: "welcome", modal: null });
+  render();
+}
+
+/* ---------- formulieren ---------- */
+$app.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target.dataset.form, g = id => document.getElementById(id);
+  if (f === "type") {
+    const v = g("ans").value; if (!v.trim()) return;
+    let r = check(v, cur().answer); if (r === "near-article" && cur().q.dir === "vt2nl") r = "good";
+    answer(r, v);
+  }
+  if (f === "pin" && !S.modal.busy) {
+    const v = g("pin").value.trim();
+    S.modal.busy = true; render();
+    const cb = S.modal.onOk;
+    try { await cb(v); }
+    catch (err) {
+      if (!S.modal || S.modal.type !== "pin") return;
+      S.modal.busy = false; S.modal.err = String(err?.message || "").includes("PIN") ? "Die code klopt niet" : errMsg(err); render();
+    }
+  }
+  if (f === "join") {
+    const code = g("jcode").value.trim().toUpperCase(); S.joinCode = code;
+    if (code.length < 4) { toast("Vul de gezinscode in"); return; }
+    await busy(async () => {
+      let { data } = await sb.auth.getSession();
+      if (!data.session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; data = { session: r.data.session }; }
+      S.session = data.session;
+      const r = await sb.rpc("join_family", { p_code: code });
+      if (r.error) throw r.error;
+      S.joinCode = "";
+    });
+    if (S.session && !S.joinCode) { S.view = "loading"; render(); route(); }
+  }
+  if (f === "auth") {
+    const m = S.authMode, email = g("email")?.value.trim(), pass = g("pass")?.value;
+    S.busy = true; S.authMsg = null; render();
+    try {
+      if (m === "login") {
+        const { error } = await sb.auth.signInWithPassword({ email, password: pass });
+        if (error) throw new Error(error.message.includes("Invalid login") ? "E-mailadres of wachtwoord klopt niet." : error.message.includes("not confirmed") ? "Bevestig eerst je e-mailadres via de link in je mail." : error.message);
+        S.busy = false; S.view = "loading"; render(); route(); return;
+      }
+      if (m === "signup") {
+        const { data, error } = await sb.auth.signUp({ email, password: pass, options: { emailRedirectTo: SITE } });
+        if (error) throw error;
+        if (data.session) { S.busy = false; S.view = "loading"; render(); route(); return; }
+        S.authMode = "login"; S.authMsg = "Bijna klaar! We hebben je een mail gestuurd. Klik op de link in die mail om je account te bevestigen.";
+      }
+      if (m === "reset") {
+        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: SITE });
+        if (error) throw error;
+        S.authMsg = "Als dit adres bij ons bekend is, staat er nu een mail klaar met een link om een nieuw wachtwoord te kiezen.";
+      }
+      if (m === "newpass") {
+        const { error } = await sb.auth.updateUser({ password: pass });
+        if (error) throw error;
+        S.recovery = false; toast("Wachtwoord gewijzigd"); S.busy = false; S.view = "loading"; render(); route(); return;
+      }
+    } catch (err) { S.authMsg = errMsg(err); }
+    S.busy = false; render();
+  }
+  if (f === "create") {
+    const pin = g("fpin").value.trim();
+    if (!/^\d{4,8}$/.test(pin)) { toast("Kies een pincode van 4 tot 8 cijfers"); return; }
+    const ok = await busy(async () => must(await sb.rpc("create_family", { p_name: g("fname").value.trim(), p_pin: pin })));
+    if (ok) { S.parentTab = "kids"; await loadMember(); await loadAll(); S.view = "parent"; render(); toast("Gezin gemaakt! Voeg nu je kinderen toe."); }
+  }
+  if (f === "join-parent") {
+    const code = g("pcode").value.trim(); if (!code) return;
+    const ok = await busy(async () => must(await sb.rpc("join_family", { p_code: code })));
+    if (ok) { S.view = "loading"; render(); route(); }
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Enter" && S.view === "practice" && S.practice?.state === "answered" && document.activeElement?.dataset?.act !== "next") { e.preventDefault(); next(); }
+  if (e.key === "Escape" && S.modal) { S.modal = null; render(); }
+});
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
+setInterval(() => { if (document.visibilityState === "visible" && liveViews.has(S.view) && !S.modal) refresh(); }, 60000);
+
+sb.auth.onAuthStateChange((event, session) => {
+  S.session = session;
+  if (event === "PASSWORD_RECOVERY") { S.recovery = true; S.view = "auth"; S.authMode = "newpass"; S.authMsg = "Kies een nieuw wachtwoord."; render(); }
+});
+
+if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+
+readHash();
+render();
+route();
+})();
