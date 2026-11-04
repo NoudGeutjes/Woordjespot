@@ -126,6 +126,12 @@ async function route() {
     if (S.recovery && S.session) { S.view = "auth"; S.authMode = "newpass"; S.authMsg = "Kies een nieuw wachtwoord."; render(); return; }
     if (!S.session) { S.view = S.joinCode ? "join" : "welcome"; render(); return; }
     await loadMember();
+    const pend = lsGet("wp-pcode");
+    if (!S.member && pend && !S.session.user.is_anonymous) {
+      lsSet("wp-pcode", null);
+      const r = await sb.rpc("join_family", { p_code: pend });
+      if (r.error) toast(errMsg(r.error)); else { await loadMember(); if (S.member) toast("Je bent nu ouder in dit gezin"); }
+    }
     if (!S.member) { S.view = S.session.user.is_anonymous ? "join" : "setup"; render(); return; }
     await loadAll();
     const imp = ssGet("wp-import");
@@ -223,6 +229,7 @@ function viewWelcome() {
     <div class="welcome-hero">${brandMark()}<h1>Woordjespot</h1><p class="muted">Woordjes oefenen voor Frans, Duits, Engels en meer. Met punten, een spaarpot en een prijs als je genoeg hebt gespaard.</p></div>
     <button class="btn-primary btn-block" style="--kid:var(--accent);min-height:56px;font-size:1.1rem" data-act="go-join">Ik heb een gezinscode</button>
     <button class="btn-block" data-act="go-auth">Ik ben ouder</button>
+    <button class="btn-block btn-ghost" data-act="go-pcode">Ik heb een oudercode</button>
     <p class="small muted" style="text-align:center">Kinderen hebben geen account nodig. Papa of mama maakt het gezin aan en geeft je een gezinscode.</p>
   </div>`;
 }
@@ -564,6 +571,9 @@ function viewParent() {
         <div class="code">${esc(S.family.parent_code)}</div>
         <p class="small muted">Voor je partner: maak een eigen account en vul deze code in. Geef hem niet aan de kinderen.</p>
         <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt nieuwe codes maken?" : "Nieuwe codes maken"}</button></div>
+      <form class="card stack" data-form="join-parent2" autocomplete="off"><h3>Aansluiten bij een ander gezin</h3>
+        <p class="small muted">Heeft je partner het gezin al gemaakt en heb jij per ongeluk een eigen gezin? Vul dan hier de oudercode van je partner in. Je verlaat dan dit gezin.</p>
+        <div class="grid2"><input id="pcode2" style="text-transform:uppercase;letter-spacing:.15em" maxlength="10" placeholder="Oudercode" aria-label="Oudercode van een ander gezin" autocapitalize="characters"><button type="submit" ${dis}>Aansluiten</button></div></form>
       <div class="card stack"><h3>Gezin</h3>
         <div class="field"><label class="label" for="fam-name">Naam</label><input id="fam-name" value="${esc(S.family.name)}" maxlength="40"></div>
         <div class="field"><label class="label" for="cap">Maximaal te verdienen punten per kind per dag (0 = geen maximum)</label><input id="cap" type="number" min="0" step="10" inputmode="numeric" value="${st.dailyCap}"></div>
@@ -830,6 +840,7 @@ $app.addEventListener("click", async e => {
     case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;
     case "go-join": S.view = "join"; render(); document.getElementById("jcode")?.focus(); break;
     case "go-auth": S.view = "auth"; S.authMode = "login"; S.authMsg = null; render(); break;
+    case "go-pcode": S.view = "auth"; S.authMode = "signup"; S.authMsg = "Met een oudercode word je tweede ouder in een gezin dat al bestaat. Maak eerst een eigen account (of log in als je er al een hebt). Daarna vul je de oudercode in."; render(); break;
     case "auth-mode": S.authMode = el.dataset.v; S.authMsg = null; render(); break;
     case "home": S.view = "home"; S.practice = null; render(); refresh(); break;
     case "kid": S.view = "kid"; render(); refresh(); break;
@@ -990,9 +1001,17 @@ $app.addEventListener("submit", async e => {
       if (!data.session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; data = { session: r.data.session }; }
       S.session = data.session;
       const r = await sb.rpc("join_family", { p_code: code });
+      if (r.error && String(r.error.message || "").includes("oudercode")) {
+        lsSet("wp-pcode", code); S.joinCode = "";
+        if (S.session?.user?.is_anonymous) { await sb.auth.signOut(); S.session = null; }
+        S.view = "auth"; S.authMode = "signup";
+        S.authMsg = "Dit is een oudercode. Maak een eigen account (of log in als je er al een hebt); daarna word je meteen ouder in dit gezin.";
+        return;
+      }
       if (r.error) throw r.error;
       S.joinCode = "";
     });
+    if (S.view === "auth") { render(); return; }
     if (S.session && !S.joinCode) { S.view = "loading"; render(); route(); }
   }
   if (f === "auth") {
@@ -1029,8 +1048,9 @@ $app.addEventListener("submit", async e => {
     const ok = await busy(async () => must(await sb.rpc("create_family", { p_name: g("fname").value.trim(), p_pin: pin })));
     if (ok) { S.parentTab = "kids"; await loadMember(); await loadAll(); S.view = "parent"; render(); toast("Gezin gemaakt! Voeg nu je kinderen toe."); }
   }
-  if (f === "join-parent") {
-    const code = g("pcode").value.trim(); if (!code) return;
+  if (f === "join-parent" || f === "join-parent2") {
+    const code = g(f === "join-parent" ? "pcode" : "pcode2").value.trim(); if (!code) { toast("Vul de oudercode in"); return; }
+    if (f === "join-parent2" && code.toUpperCase().replace(/[^A-Z0-9]/g, "") === String(S.family?.parent_code || "").toUpperCase()) { toast("Dit is de oudercode van je eigen gezin"); return; }
     const ok = await busy(async () => must(await sb.rpc("join_family", { p_code: code })));
     if (ok) { S.view = "loading"; render(); route(); }
   }
