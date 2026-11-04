@@ -12,4 +12,10 @@
    - Noem in je samenvatting aan Noud wat er in de wizard is veranderd (of waarom dat niet nodig was).
 3. Verhoog het versienummer `?v=` in `index.html` en `sw.js` (en de cache-naam in `sw.js`).
 4. Push naar `main`.
-5. Databasewijzigingen: aanpassen in `supabase/schema.sql` (herhaald te draaien) en de SQL aan Noud geven om in Supabase → SQL Editor te plakken.
+5. Databasewijzigingen: aanpassen in `supabase/schema.sql` (herhaald te draaien) en zelf doorvoeren via de Supabase-koppeling (Noud keurt goed; dat lukt alleen vanaf de computer, niet vanuit de Claude-app op de telefoon). Lukt dat niet, geef dan de SQL om in Supabase → SQL Editor te plakken.
+
+## Beheer en mails
+- `beheer/index.html` (woordjespot.nl/beheer): overzicht van alle gezinnen en ouderaccounts, alleen voor accounts in tabel `app_admins` (functie `admin_overview`). Mailinstellingen via `admin_set_mail`, testmail via `admin_test_mail`.
+- Meldingen bij een nieuw ouderaccount, nieuw gezin of tweede ouder: triggers `notify_new_user` / `notify_new_parent` → `send_mail` (Resend via pg_net, sleutel in Vault als `resend_api_key`). Een mislukte mail mag een aanmelding nooit tegenhouden.
+- Opmaak van de mails die ouders krijgen (bevestigen, wachtwoord): `supabase/mails/`, te plakken in Supabase → Authentication → Emails → Templates.
+- Geen e-mailadressen in de code zetten: de repository is openbaar.

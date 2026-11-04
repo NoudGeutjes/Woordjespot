@@ -608,6 +608,168 @@ do $$ begin
   perform cron.schedule('woordjespot-backup', '17 3 * * 0', 'select public.make_backups()');  -- zondagnacht
 end $$;
 
+-- ---------- beheer (woordjespot.nl/beheer) en meldingen per mail ----------
+-- Alleen voor de beheerder van Woordjespot (tabel app_admins), niet voor gewone ouders.
+-- Een beheerder toevoegen gaat met de hand, buiten dit bestand (zodat er geen e-mailadres in de openbare code staat):
+--   insert into public.app_admins select id from auth.users where email = '...' on conflict do nothing;
+-- Mail versturen gaat via Resend (resend.com). De sleutel staat in Supabase Vault en wordt ingevuld op de beheerpagina.
+
+create extension if not exists pg_net;
+
+create table if not exists public.app_admins (
+  user_id uuid primary key references auth.users on delete cascade
+);
+create table if not exists public.app_settings (
+  id        int primary key default 1 check (id = 1),
+  notify_to text,                                                   -- naar wie de meldingen gaan
+  mail_from text not null default 'Woordjespot <onboarding@resend.dev>',
+  notify_on boolean not null default true
+);
+insert into public.app_settings(id) values (1) on conflict do nothing;
+create table if not exists public.mail_log (
+  id         bigserial primary key,
+  at         timestamptz not null default now(),
+  subject    text,
+  request_id bigint,
+  note       text
+);
+alter table public.app_admins   enable row level security;  -- geen policies: alleen via functies
+alter table public.app_settings enable row level security;
+alter table public.mail_log     enable row level security;
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists(select 1 from public.app_admins where user_id = auth.uid())
+$$;
+
+create or replace function public.html_esc(t text) returns text
+language sql immutable set search_path = public as $$
+  select replace(replace(replace(replace(coalesce(t, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;')
+$$;
+
+-- Mail versturen (op de achtergrond via pg_net). Gaat er iets mis, dan nooit de aanmelding van een ouder blokkeren.
+create or replace function public.send_mail(p_subject text, p_html text) returns void
+language plpgsql security definer set search_path = public as $$
+declare s public.app_settings; k text; rid bigint;
+begin
+  select * into s from public.app_settings where id = 1;
+  if s is null or not s.notify_on or coalesce(s.notify_to, '') = '' then return; end if;
+  select decrypted_secret into k from vault.decrypted_secrets where name = 'resend_api_key' limit 1;
+  if coalesce(k, '') = '' then
+    insert into public.mail_log(subject, note) values (p_subject, 'Niet verstuurd: geen Resend-sleutel');
+    return;
+  end if;
+  select net.http_post(
+    url := 'https://api.resend.com/emails',
+    body := jsonb_build_object('from', s.mail_from, 'to', jsonb_build_array(s.notify_to), 'subject', p_subject,
+      'html', '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1d1b2e;max-width:520px">'
+        || p_html || '<p style="color:#67647c;font-size:13px;margin-top:24px">Alle gezinnen en ouders: <a href="https://woordjespot.nl/beheer/" style="color:#b9561a">woordjespot.nl/beheer</a></p></div>'),
+    headers := jsonb_build_object('Authorization', 'Bearer ' || k, 'Content-Type', 'application/json'),
+    timeout_milliseconds := 10000) into rid;
+  insert into public.mail_log(subject, request_id) values (p_subject, rid);
+exception when others then
+  begin insert into public.mail_log(subject, note) values (p_subject, 'Fout: ' || left(sqlerrm, 200)); exception when others then null; end;
+end $$;
+
+-- Melding: iemand maakt een ouderaccount aan (kindertelefoons zijn anoniem en tellen niet mee)
+create or replace function public.notify_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce(new.is_anonymous, false) or new.email is null then return new; end if;
+  perform public.send_mail('Nieuw account bij Woordjespot: ' || new.email,
+    '<p><b>' || public.html_esc(new.email) || '</b> heeft een ouderaccount aangemaakt.</p>'
+    || '<p>Het account moet nog bevestigd worden via de mail die deze ouder krijgt. Daarna maakt de ouder een gezin aan of doet mee met een oudercode.</p>');
+  return new;
+exception when others then return new;
+end $$;
+
+drop trigger if exists woordjespot_new_user on auth.users;
+create trigger woordjespot_new_user after insert on auth.users
+  for each row execute function public.notify_new_user();
+
+-- Melding: een ouder maakt een gezin aan, of sluit aan bij een bestaand gezin met de oudercode
+create or replace function public.notify_new_parent() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare f public.families; mail text; nparents int;
+begin
+  if new.role <> 'parent' or (tg_op = 'UPDATE' and old.role = 'parent' and old.family_id = new.family_id) then return new; end if;
+  select * into f from public.families where id = new.family_id;
+  select email into mail from auth.users where id = new.user_id;
+  select count(*) into nparents from public.members where family_id = new.family_id and role = 'parent';
+  if nparents <= 1 then
+    perform public.send_mail('Nieuw gezin bij Woordjespot: ' || f.name,
+      '<p><b>' || public.html_esc(mail) || '</b> heeft het gezin <b>' || public.html_esc(f.name) || '</b> aangemaakt.</p>');
+  else
+    perform public.send_mail('Tweede ouder bij ' || f.name,
+      '<p><b>' || public.html_esc(mail) || '</b> doet nu als ouder mee in het gezin <b>' || public.html_esc(f.name) || '</b> (met de oudercode).</p>');
+  end if;
+  return new;
+exception when others then return new;
+end $$;
+
+drop trigger if exists woordjespot_new_parent on public.members;
+create trigger woordjespot_new_parent after insert or update of role, family_id on public.members
+  for each row execute function public.notify_new_parent();
+
+-- Overzicht voor de beheerpagina: alle ouderaccounts, gezinnen en de laatste meldingen
+create or replace function public.admin_overview() returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Alleen voor de beheerder'; end if;
+  return jsonb_build_object(
+    'accounts', coalesce((select jsonb_agg(jsonb_build_object(
+        'email', u.email, 'created', u.created_at, 'confirmed', u.email_confirmed_at, 'last_login', u.last_sign_in_at,
+        'family', f.name, 'family_id', f.id, 'role', m.role) order by u.created_at desc)
+      from auth.users u left join public.members m on m.user_id = u.id left join public.families f on f.id = m.family_id
+      where not coalesce(u.is_anonymous, false)), '[]'::jsonb),
+    'families', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', f.id, 'name', f.name, 'created', f.created_at,
+        'parents', (select coalesce(jsonb_agg(u.email order by m.created_at), '[]'::jsonb) from public.members m join auth.users u on u.id = m.user_id
+                    where m.family_id = f.id and m.role = 'parent'),
+        'kids',    (select count(*) from public.kids k where k.family_id = f.id),
+        'lists',   (select count(*) from public.lists l where l.family_id = f.id),
+        'words',   (select coalesce(sum(jsonb_array_length(l.words)), 0) from public.lists l where l.family_id = f.id),
+        'phones',  (select count(*) from public.members m where m.family_id = f.id and m.role in ('device','kid')),
+        'points',  (select coalesce(sum((p.data->>'total')::numeric), 0) from public.progress p where p.family_id = f.id),
+        'active',  greatest((select max(p.updated_at) from public.progress p where p.family_id = f.id),
+                            (select max(m.last_seen) from public.members m where m.family_id = f.id)))
+        order by f.created_at desc)
+      from public.families f), '[]'::jsonb),
+    'settings', (select jsonb_build_object('notify_to', s.notify_to, 'mail_from', s.mail_from, 'notify_on', s.notify_on,
+        'has_key', exists(select 1 from vault.decrypted_secrets where name = 'resend_api_key' and coalesce(decrypted_secret, '') <> ''))
+      from public.app_settings s where s.id = 1),
+    'mails', coalesce((select jsonb_agg(x order by (x->>'at') desc) from (
+        select jsonb_build_object('at', ml.at, 'subject', ml.subject, 'note', ml.note,
+          'status', r.status_code, 'error', coalesce(r.error_msg, case when r.status_code >= 300 then left(r.content, 200) end)) x
+        from public.mail_log ml left join net._http_response r on r.id = ml.request_id
+        order by ml.at desc limit 10) q), '[]'::jsonb));
+end $$;
+
+-- Mailinstellingen opslaan (sleutel alleen als er een nieuwe is ingevuld)
+create or replace function public.admin_set_mail(p_to text, p_from text, p_on boolean, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+declare sid uuid;
+begin
+  if not public.is_admin() then raise exception 'Alleen voor de beheerder'; end if;
+  if coalesce(trim(p_to), '') <> '' and trim(p_to) !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'Dat e-mailadres klopt niet'; end if;
+  update public.app_settings set notify_to = nullif(trim(p_to), ''),
+    mail_from = coalesce(nullif(trim(p_from), ''), 'Woordjespot <onboarding@resend.dev>'), notify_on = coalesce(p_on, true)
+    where id = 1;
+  if coalesce(trim(p_key), '') <> '' then
+    select id into sid from vault.secrets where name = 'resend_api_key';
+    if sid is null then perform vault.create_secret(trim(p_key), 'resend_api_key', 'Resend API-sleutel voor meldingen');
+    else perform vault.update_secret(sid, trim(p_key)); end if;
+  end if;
+end $$;
+
+create or replace function public.admin_test_mail() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Alleen voor de beheerder'; end if;
+  perform public.send_mail('Testmail van Woordjespot',
+    '<p>Het werkt! Vanaf nu krijg je hier een mail als een ouder een account of gezin aanmaakt.</p>');
+end $$;
+
 -- ---------- rechten ----------
 -- Alle functies eerst dicht voor iedereen, daarna alleen open wat de app nodig heeft.
 do $$ declare f record; begin
@@ -622,8 +784,10 @@ grant execute on function public.create_family(text, text), public.join_family(t
   public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.set_join_code(text), public.my_family(), public.is_parent(),
   public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code(),
   public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid),
-  public.pin_error(text), public.ping()
+  public.pin_error(text), public.ping(), public.is_admin(), public.admin_overview(),
+  public.admin_set_mail(text, text, boolean, text), public.admin_test_mail()
   to authenticated;
 grant execute on function public.ping() to anon;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger(),
-  public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups() from public, anon, authenticated;
+  public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups(),
+  public.send_mail(text, text), public.notify_new_user(), public.notify_new_parent() from public, anon, authenticated;

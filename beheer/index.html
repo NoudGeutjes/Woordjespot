@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Woordjespot beheer</title>
+<meta name="theme-color" content="#f3f2f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15141f" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="../icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<link rel="stylesheet" href="../app.css?v=15">
+<style>
+  .wrap{max-width:880px}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  @media (max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+  .stat .num{font-size:1.8rem;display:block;line-height:1.1}
+  .fams{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+  .fam h3{margin-bottom:2px}
+  .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:10px}
+  .facts div{background:var(--soft);border-radius:10px;padding:6px 8px}
+  .facts b{font-family:var(--font-display);font-size:1.15rem;display:block;line-height:1.1}
+  .facts span{font-size:.75rem;color:var(--muted)}
+  .acc{display:flex;flex-direction:column;gap:0}
+  .acc-row{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
+  .acc-row:first-child{border-top:0}
+  .acc-row .mail{font-weight:700;overflow-wrap:anywhere}
+  .chip{display:inline-block;font-size:.75rem;font-weight:700;border-radius:999px;padding:2px 9px;white-space:nowrap}
+  .chip.ok{background:var(--good-bg);color:var(--good)}
+  .chip.warn{background:var(--gold-bg);color:var(--ink)}
+  .chip.bad{background:var(--bad-bg);color:var(--bad)}
+  .chip.plain{background:var(--soft);color:var(--muted)}
+  .sec{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px}
+  .switch{display:flex;align-items:center;gap:10px}
+  .switch input{width:22px;height:22px;flex:none}
+  .log{font-size:.875rem}
+  .log div{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--line)}
+  .log div:first-child{border-top:0}
+  .err{color:var(--bad)}
+  details summary{cursor:pointer;font-weight:700}
+  details ol{margin:8px 0 0;padding-left:20px}
+  details li{margin:4px 0}
+  code{background:var(--soft);padding:1px 5px;border-radius:6px;font-size:.85em;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><noscript>Zet JavaScript aan.</noscript></div>
+<script src="../vendor/supabase.js"></script>
+<script>
+(() => {
+"use strict";
+const SUPABASE_URL = "https://thkcqtphzuetcysvpzyx.supabase.co";
+const SUPABASE_KEY = "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+const $app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const S = { view: "loading", data: null, msg: null, busy: false };
+
+const fmtDate = d => d ? new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "short", year: "numeric" }) : "–";
+function ago(d) {
+  if (!d) return "nooit";
+  const s = (Date.now() - new Date(d)) / 1000;
+  if (s < 90) return "zojuist";
+  if (s < 3600) return Math.round(s / 60) + " min geleden";
+  if (s < 86400) return Math.round(s / 3600) + " uur geleden";
+  const days = Math.round(s / 86400);
+  return days === 1 ? "gisteren" : days < 30 ? days + " dagen geleden" : fmtDate(d);
+}
+const nl = n => Number(n || 0).toLocaleString("nl-NL");
+function toast(t) {
+  const el = document.createElement("div"); el.className = "toast"; el.textContent = t; document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+const brand = `<div class="brand"><svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="12" y="2.5" width="16" height="5" rx="1.8" fill="var(--accent)"/><path d="M9.5 9h21q3.5 0 3.5 3.5v19.5q0 4-4 4H10q-4 0-4-4V12.5Q6 9 9.5 9z" fill="var(--gold-bg)" stroke="var(--ink)" stroke-width="2.2"/><g font-family="var(--font-display)" font-weight="800" font-size="7.5" text-anchor="middle" fill="var(--card)"><g transform="rotate(4 20 19)"><rect x="15.5" y="14.5" width="9" height="9" rx="2" fill="var(--c2)"/><text x="20" y="21.6">a</text></g><g transform="rotate(-8 14.5 28)"><rect x="10" y="23.5" width="9" height="9" rx="2" fill="var(--c0)"/><text x="14.5" y="30.4">é</text></g><g transform="rotate(7 25.5 28.5)"><rect x="21" y="24" width="9" height="9" rx="2" fill="var(--c1)"/><text x="25.5" y="31">ß</text></g></g></svg><h1>Beheer</h1></div>`;
+
+function viewLogin() {
+  return `<div class="top">${brand}</div>
+  <form class="stack-lg card" data-form="login" style="max-width:420px;margin:0 auto">
+    <p class="muted">Log in met je ouderaccount van Woordjespot. Alleen de beheerder ziet hier iets.</p>
+    ${S.msg ? `<div class="banner">${esc(S.msg)}</div>` : ""}
+    <label class="field"><span class="label">E-mailadres</span><input id="email" type="email" autocomplete="email" required></label>
+    <label class="field"><span class="label">Wachtwoord</span><input id="pass" type="password" autocomplete="current-password" required></label>
+    <button class="btn-primary btn-block" style="--kid:var(--accent)" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : "Inloggen"}</button>
+  </form>`;
+}
+
+function viewNoAccess() {
+  return `<div class="top">${brand}</div>
+  <div class="card stack" style="max-width:420px;margin:0 auto">
+    <h2>Geen toegang</h2>
+    <p class="muted">Je bent ingelogd als <b>${esc(S.email || "kindertelefoon")}</b>. Deze pagina is alleen voor de beheerder van Woordjespot.</p>
+    <button class="btn-block" data-act="logout">Uitloggen en ander account gebruiken</button>
+    <a class="linkbtn" style="align-self:center" href="../">Naar Woordjespot</a>
+  </div>`;
+}
+
+function accStatus(a) {
+  if (!a.confirmed) return `<span class="chip warn">Niet bevestigd</span>`;
+  if (!a.family) return `<span class="chip bad">Geen gezin</span>`;
+  return `<span class="chip ok">Ouder</span>`;
+}
+
+function viewMain() {
+  const d = S.data, accs = d.accounts || [], fams = d.families || [], st = d.settings || {};
+  const week = Date.now() - 7 * 86400e3;
+  const active = fams.filter(f => f.active && new Date(f.active) > week).length;
+  const unconf = accs.filter(a => !a.confirmed).length;
+  return `<div class="top">${brand}<div class="row" style="flex-wrap:nowrap"><button class="btn-ghost btn-sm" data-act="refresh">Vernieuwen</button><button class="btn-ghost btn-sm" data-act="logout">Uitloggen</button></div></div>
+  <div class="stack-lg">
+    <div class="stats">
+      <div class="stat"><span class="num">${fams.length}</span><span class="small muted">gezinnen</span></div>
+      <div class="stat"><span class="num">${accs.length}</span><span class="small muted">ouderaccounts</span></div>
+      <div class="stat"><span class="num">${active}</span><span class="small muted">actief deze week</span></div>
+      <div class="stat"><span class="num">${unconf}</span><span class="small muted">nog niet bevestigd</span></div>
+    </div>
+
+    <section>
+      <div class="sec"><h2>Gezinnen</h2><span class="small muted">nieuwste eerst</span></div>
+      ${fams.length ? `<div class="fams">${fams.map(f => `<div class="card fam">
+        <h3>${esc(f.name)}</h3>
+        <p class="small muted">Sinds ${fmtDate(f.created)} · laatst actief ${ago(f.active)}</p>
+        <p class="small" style="margin-top:6px;overflow-wrap:anywhere">${(f.parents || []).map(esc).join("<br>") || `<span class="muted">geen ouder</span>`}</p>
+        <div class="facts">
+          <div><b>${nl(f.kids)}</b><span>kinderen</span></div>
+          <div><b>${nl(f.lists)}</b><span>lijsten</span></div>
+          <div><b>${nl(f.words)}</b><span>woordjes</span></div>
+          <div><b>${nl(f.phones)}</b><span>telefoons</span></div>
+          <div style="grid-column:span 2"><b>${nl(f.points)}</b><span>punten verdiend</span></div>
+        </div>
+      </div>`).join("")}</div>` : `<p class="muted">Nog geen gezinnen.</p>`}
+    </section>
+
+    <section class="card">
+      <div class="sec"><h2>Ouderaccounts</h2><span class="small muted">${accs.length}</span></div>
+      <div class="acc">${accs.map(a => `<div class="acc-row">
+        <div style="min-width:0"><div class="mail">${esc(a.email)}</div>
+          <div class="small muted">${a.family ? esc(a.family) + " · " : ""}aangemaakt ${fmtDate(a.created)} · laatst ingelogd ${ago(a.last_login)}</div></div>
+        ${accStatus(a)}</div>`).join("") || `<p class="muted">Nog geen accounts.</p>`}</div>
+    </section>
+
+    <section class="card stack">
+      <div class="sec"><h2>Meldingen per mail</h2>${st.has_key && st.notify_to && st.notify_on ? `<span class="chip ok">Aan</span>` : `<span class="chip plain">Uit</span>`}</div>
+      <p class="small muted">Je krijgt een mail als iemand een ouderaccount aanmaakt, een gezin aanmaakt of als tweede ouder meedoet. Mail gaat via Resend.</p>
+      <form class="stack" data-form="mail">
+        <label class="field"><span class="label">Stuur meldingen naar</span><input id="m-to" type="email" value="${esc(st.notify_to || "")}" placeholder="jij@voorbeeld.nl"></label>
+        <label class="field"><span class="label">Afzender</span><input id="m-from" value="${esc(st.mail_from || "")}"></label>
+        <label class="field"><span class="label">Resend API-sleutel</span><input id="m-key" type="password" autocomplete="off" placeholder="${st.has_key ? "Ingesteld (leeg laten = niet wijzigen)" : "re_…"}"></label>
+        <label class="switch"><input id="m-on" type="checkbox" ${st.notify_on !== false ? "checked" : ""}> <span>Meldingen sturen</span></label>
+        <div class="grid2"><button class="btn-primary" style="--kid:var(--accent)">Opslaan</button><button type="button" data-act="test" ${st.has_key && st.notify_to ? "" : "disabled"}>Testmail sturen</button></div>
+      </form>
+      <details>
+        <summary>Zo stel je het in</summary>
+        <ol class="small">
+          <li>Maak een gratis account op <b>resend.com</b> met het adres waar je de meldingen wilt krijgen.</li>
+          <li>Ga naar <b>API Keys</b> → <b>Create API key</b> (rechten: Sending access) en plak de sleutel hierboven.</li>
+          <li>Afzender <code>Woordjespot &lt;onboarding@resend.dev&gt;</code> werkt meteen, maar alleen naar je eigen Resend-adres.</li>
+          <li>Heb je bij Resend het domein <b>woordjespot.nl</b> toegevoegd en bevestigd (DNS bij TransIP), zet de afzender dan op <code>Woordjespot &lt;melding@woordjespot.nl&gt;</code>.</li>
+        </ol>
+      </details>
+      ${(d.mails || []).length ? `<div><span class="label">Laatste mails</span><div class="log">${d.mails.map(m => `<div>
+        <span style="min-width:0;overflow-wrap:anywhere">${esc(m.subject)}${m.note ? `<br><span class="small err">${esc(m.note)}</span>` : m.error ? `<br><span class="small err">${esc(m.error)}</span>` : ""}</span>
+        <span class="small muted" style="white-space:nowrap;text-align:right">${ago(m.at)}<br>${m.note ? "" : m.status == null ? "onderweg" : m.status < 300 ? `<span style="color:var(--good)">verstuurd</span>` : `<span class="err">fout ${m.status}</span>`}</span>
+      </div>`).join("")}</div></div>` : ""}
+    </section>
+    <p class="small muted" style="text-align:center"><a class="linkbtn" href="../">Naar Woordjespot</a></p>
+  </div>`;
+}
+
+function render() {
+  $app.innerHTML = S.view === "loading" ? `<div class="welcome-hero"><div class="loading"><span class="spin"></span> Even laden…</div></div>`
+    : S.view === "login" ? viewLogin() : S.view === "noaccess" ? viewNoAccess() : viewMain();
+}
+
+async function load() {
+  const { data } = await sb.auth.getSession();
+  const user = data.session?.user;
+  if (!user || user.is_anonymous) { S.view = "login"; render(); return; }
+  S.email = user.email;
+  const r = await sb.rpc("admin_overview");
+  if (r.error) { S.view = String(r.error.message).includes("beheerder") ? "noaccess" : "login"; if (S.view === "login") S.msg = r.error.message; render(); return; }
+  S.data = r.data; S.view = "main"; render();
+}
+
+$app.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target.dataset.form, g = id => document.getElementById(id);
+  if (f === "login") {
+    S.busy = true; S.msg = null; render();
+    const email = g("email").value.trim(), password = g("pass").value;
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    S.busy = false;
+    if (error) { S.msg = error.message.includes("Invalid login") ? "E-mailadres of wachtwoord klopt niet." : error.message; render(); return; }
+    S.view = "loading"; render(); load();
+  }
+  if (f === "mail") {
+    const r = await sb.rpc("admin_set_mail", { p_to: g("m-to").value, p_from: g("m-from").value, p_on: g("m-on").checked, p_key: g("m-key").value });
+    if (r.error) { toast(r.error.message); return; }
+    toast("Opgeslagen"); load();
+  }
+});
+
+$app.addEventListener("click", async e => {
+  const el = e.target.closest("[data-act]"); if (!el) return;
+  const a = el.dataset.act;
+  if (a === "refresh") { await load(); toast("Bijgewerkt"); }
+  if (a === "logout") { await sb.auth.signOut(); S.data = null; S.view = "login"; S.msg = null; render(); }
+  if (a === "test") {
+    el.disabled = true;
+    const r = await sb.rpc("admin_test_mail");
+    if (r.error) { toast(r.error.message); el.disabled = false; return; }
+    toast("Testmail verstuurd");
+    setTimeout(load, 3000);
+  }
+});
+
+render();
+load();
+})();
+</script>
+</body>
+</html>
