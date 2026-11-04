@@ -3,6 +3,7 @@
 (() => {
 "use strict";
 
+const SCANNER_URL = "https://claude.ai/artifact/CMgkLGBYbyxb4yW3oWxBXK";
 const SUPABASE_URL = "https://thkcqtphzuetcysvpzyx.supabase.co";
 const SUPABASE_KEY = "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
 const SITE = location.origin + location.pathname.replace(/index\.html$/, "");
@@ -624,6 +625,11 @@ function viewEdit() {
       <div class="field"><label class="label" for="llang">Vak</label><select id="llang">${Object.entries(LANGS).map(([c, x]) => `<option value="${c}" ${E.lang === c ? "selected" : ""}>${x.name}</option>`).join("")}</select></div>
       <div class="field"><label class="label" for="lkid">Voor wie</label><select id="lkid">${S.kids.map(k => `<option value="${k.id}" ${E.kid === k.id ? "selected" : ""}>${esc(k.name)}</option>`).join("")}<option value="" ${!E.kid ? "selected" : ""}>Alle kinderen</option></select></div>
     </div>
+    ${isNew && !E.imported ? `<div class="card stack">
+      <h3>Woordjes scannen</h3>
+      <p class="small muted">Maak een foto van de woordenlijst. De scanner haalt de woordjes eruit en zet ze hier klaar. Je hebt een (gratis) Claude-account nodig; log daar in als dat gevraagd wordt.</p>
+      <a class="btn btn-primary scanbtn" href="${SCANNER_URL}" target="_blank" rel="noopener">📷 Open de woordjes-scanner</a>
+    </div>` : ""}
     <div class="card stack">
       <h3>Woordjes plakken</h3>
       <p class="small muted">Eén paar per regel, bijvoorbeeld <i>de hond = le chien</i>. Tabellen uit Word, Excel of de site van school plakken werkt ook.</p>

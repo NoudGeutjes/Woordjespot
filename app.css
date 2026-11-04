@@ -168,3 +168,4 @@ img{max-width:100%}
 .footer{margin-top:32px;text-align:center}
 .linkbtn{background:none;color:var(--muted);text-decoration:underline;padding:4px;min-height:0;font-weight:400}
 details summary{cursor:pointer;font-weight:700}
+.scanbtn{display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;text-align:center}
