@@ -554,7 +554,12 @@ function viewParent() {
     body = `<div class="card stack"><h3>Gezinscode voor de kinderen</h3>
         <div class="code">${esc(S.family.join_code)}</div>
         <p class="small muted">Op de telefoon van een kind: open <b>${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>, tik op "Ik heb een gezinscode" en vul deze code in. Of stuur deze link:</p>
-        <div class="row"><input id="joinlink" readonly value="${esc(SITE + "#code=" + S.family.join_code)}"><button class="btn-sm" data-act="copy" data-target="joinlink">Kopieer</button></div></div>
+        <div class="row"><input id="joinlink" readonly value="${esc(SITE + "#code=" + S.family.join_code)}"><button class="btn-sm" data-act="copy" data-target="joinlink">Kopieer</button></div>
+        <details><summary class="small">Zelf een code kiezen</summary>
+          <div class="stack" style="margin-top:8px">
+            <p class="small muted">6 tot 10 letters of cijfers. Kies iets wat niet makkelijk te raden is, want met deze code kom je in jullie gezin. Telefoons die al meedoen blijven aangemeld.</p>
+            <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. TIJGER77" aria-label="Eigen gezinscode" autocapitalize="characters" style="text-transform:uppercase"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
+          </div></details></div>
       <div class="card stack"><h3>Oudercode</h3>
         <div class="code">${esc(S.family.parent_code)}</div>
         <p class="small muted">Voor je partner: maak een eigen account en vul deze code in. Geef hem niet aan de kinderen.</p>
@@ -924,6 +929,10 @@ $app.addEventListener("click", async e => {
     case "new-codes":
       if (!S.confirmCodes) { S.confirmCodes = true; render(); break; }
       S.confirmCodes = false; await busy(async () => { must(await sb.rpc("new_codes")); await loadAll(); }, "Nieuwe codes gemaakt. Telefoons die al meedoen blijven aangemeld."); break;
+    case "set-join-code": {
+      const v = document.getElementById("own-code").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (v.length < 6 || v.length > 10) { toast("Kies een code van 6 tot 10 letters of cijfers"); break; }
+      await busy(async () => { must(await sb.rpc("set_join_code", { p_code: v })); await loadAll(); }, "Gezinscode is nu " + v); break; }
     case "kick-devices":
       if (!S.confirmKick) { S.confirmKick = true; render(); break; }
       S.confirmKick = false;

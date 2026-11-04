@@ -283,8 +283,26 @@ begin
   update public.families set join_code = public.rand_code(6), parent_code = public.rand_code(8) where id = public.my_family();
 end $$;
 
+-- Zelf een gezinscode kiezen (6-10 letters/cijfers; uniek over alle gezinnen)
+create or replace function public.set_join_code(p_code text) returns text
+language plpgsql security definer set search_path = public as $$
+declare c text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  if length(c) < 6 or length(c) > 10 then raise exception 'Kies een code van 6 tot 10 letters of cijfers'; end if;
+  if exists (select 1 from public.families
+             where (join_code = c or parent_code = c) and id <> public.my_family()) then
+    raise exception 'Deze code is al in gebruik. Kies een andere.';
+  end if;
+  if exists (select 1 from public.families where parent_code = c and id = public.my_family()) then
+    raise exception 'Kies een andere code dan je oudercode';
+  end if;
+  update public.families set join_code = c where id = public.my_family();
+  return c;
+end $$;
+
 grant execute on function public.create_family(text, text), public.join_family(text), public.save_progress(uuid, jsonb, int),
   public.parent_set_progress(uuid, jsonb), public.claim_prize(uuid, text), public.claim_team(text), public.reset_team(),
-  public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.my_family(), public.is_parent()
+  public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.set_join_code(text), public.my_family(), public.is_parent()
   to authenticated;
 revoke execute on function public.rand_code(int) from public, anon, authenticated;
