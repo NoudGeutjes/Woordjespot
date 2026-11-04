@@ -80,7 +80,7 @@ function readHash() {
     try {
       const d = JSON.parse(b64urlDecode(m[1]));
       const words = (d.w || []).filter(p => Array.isArray(p) && p[0] && p[1]).map(p => ({ nl: String(p[0]).trim(), vt: String(p[1]).trim() }));
-      if (words.length) ssSet("wp-import", { title: String(d.t || "").slice(0, 80), lang: LANGS[d.l] ? d.l : "en", words });
+      if (words.length) ssSet("wp-import", { title: String(d.t || "").slice(0, 80), lang: LANGS[d.l] ? d.l : "en", kidName: String(d.k || "").trim().slice(0, 30), words });
     } catch {}
     history.replaceState(null, "", location.pathname + location.search);
   }
@@ -583,14 +583,16 @@ function openEdit(id, imp) {
   } else {
     const lang = imp?.lang || S.newLang || "en";
     const who = S.kids.filter(k => k.langs?.includes(lang));
-    S.edit = { id: null, kid: who.length === 1 ? who[0].id : "", lang, title: imp?.title || "", words: imp?.words?.length ? imp.words : [{ nl: "", vt: "" }], active: true, imported: !!imp };
+    const named = imp?.kidName ? S.kids.find(k => k.name.trim().toLowerCase() === imp.kidName.toLowerCase()) : null;
+    const kid = named ? named.id : imp?.kidName ? "" : who.length === 1 ? who[0].id : "";
+    S.edit = { id: null, kid, lang, title: imp?.title || "", words: imp?.words?.length ? imp.words : [{ nl: "", vt: "" }], active: true, imported: !!imp, kidMiss: imp?.kidName && !named ? imp.kidName : null };
   }
   S.view = "edit"; render(); scrollTo(0, 0);
 }
 function viewEdit() {
   const E = S.edit, L = LANGS[E.lang] || LANGS.en, isNew = !E.id;
   return `<div style="--kid:var(--accent)">` + topBar(isNew ? "Nieuwe lijst" : "Lijst bewerken", "parent") + `<div class="stack-lg">
-    ${E.imported ? `<div class="card small"><b>${E.words.length} woordjes klaargezet vanuit de scanner.</b> Kijk ze even na, kies voor wie de lijst is en tik op Opslaan.</div>` : ""}
+    ${E.imported ? `<div class="card small"><b>${E.words.length} woordjes klaargezet vanuit de scanner.</b> Kijk ze even na en tik op Opslaan.${E.kidMiss ? ` Ik vond geen kind met de naam "${esc(E.kidMiss)}"; kies hieronder voor wie de lijst is.` : ""}</div>` : ""}
     <div class="field"><label class="label" for="ltitle">Naam van de lijst</label><input id="ltitle" value="${esc(E.title)}" placeholder="Bijv. ${esc(L.name)} H3 woordenlijst A" maxlength="80"></div>
     <div class="grid2">
       <div class="field"><label class="label" for="llang">Vak</label><select id="llang">${Object.entries(LANGS).map(([c, x]) => `<option value="${c}" ${E.lang === c ? "selected" : ""}>${x.name}</option>`).join("")}</select></div>
