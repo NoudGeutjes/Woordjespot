@@ -182,3 +182,33 @@ details summary{cursor:pointer;font-weight:700}
 .ptop .bar{flex:1}
 .pts-chip{background:color-mix(in srgb,var(--kid) 14%,transparent);color:var(--kid);border-radius:99px;padding:2px 10px;min-width:44px;text-align:center}
 .hintrow{display:grid;grid-template-columns:1fr 2fr;gap:10px}
+
+/* uitleg-wizard */
+.help-btn{width:38px;padding:0;font-family:var(--font-display);font-size:1.05rem}
+.tour{max-width:460px;max-height:calc(100dvh - 32px);overflow-y:auto;gap:14px}
+.tour h2{font-size:1.35rem}
+.tour-text{line-height:1.55}
+.tour-stage{background:var(--bg);border-radius:16px;padding:14px;border:1px solid var(--line)}
+.tour-demo{pointer-events:none;user-select:none}
+.tour-demo .hero{grid-template-columns:80px 1fr}
+.tour-demo .qcard{padding:16px 14px;gap:10px}
+.tour-demo .choice{padding:10px 14px}
+.tour-demo .btn{display:block}
+.tour-input{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;text-align:left;min-height:44px;overflow-wrap:anywhere}
+.tour-input .caret{display:inline-block;width:2px;height:1.1em;background:var(--kid);vertical-align:text-bottom;margin-left:1px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.tour-hl{position:relative;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 55%,transparent);border-radius:12px;animation:tourpulse 1.6s ease-in-out infinite}
+@keyframes tourpulse{0%,100%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 55%,transparent)}50%{box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 18%,transparent)}}
+.tour-badges{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tour-badges .card,.tour-flow .card{padding:12px 8px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px}
+.tour-big{font-size:1.8rem;line-height:1.2}
+.tour-flow{display:flex;align-items:center;justify-content:center;gap:12px}
+.tour-flow .card{flex:1;max-width:150px}
+.tour-arrow{font-size:1.6rem;color:var(--muted)}
+.tour-help{display:grid;place-items:center;width:64px;height:64px;border-radius:50%;background:var(--card);border:1px solid var(--line);font-family:var(--font-display);font-weight:800;font-size:2rem}
+.tour-dots{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.tour-dots button{width:10px;height:10px;min-height:0;padding:0;border-radius:50%;background:var(--line)}
+.tour-dots button[aria-current="true"]{background:var(--accent);width:24px;border-radius:99px}
+.tour-nav{grid-template-columns:1fr 1fr}
+.tour .linkbtn{align-self:center}
+@media (prefers-reduced-motion: reduce){.tour-hl,.tour-input .caret{animation:none}}

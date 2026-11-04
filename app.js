@@ -117,7 +117,7 @@ async function loadAll() {
 const liveViews = new Set(["home", "kid"]);
 async function refresh() {
   if (!S.member) return;
-  try { await loadAll(); if (liveViews.has(S.view) && !S.modal) render(); } catch {}
+  try { await loadAll(); if (liveViews.has(S.view) && !S.modal && !S.tour) render(); } catch {}
 }
 
 async function route() {
@@ -139,6 +139,8 @@ async function route() {
     if (imp && isParent()) { ssSet("wp-import", null); openEdit(null, imp); return; }
     if (S.kids.length === 1 && !isParent()) { S.kidId = S.kids[0].id; S.view = "kid"; }
     else S.view = "home";
+    const first = isParent() ? "parent" : "kid";
+    if (!lsGet(TOUR_SEEN(first))) S.tour = { track: first, i: 0, auto: true };
     render();
   } catch (e) { S.view = "error"; S.err = errMsg(e); render(); }
 }
@@ -216,7 +218,8 @@ function jarSVG(k, fill) {
 }
 const brandMark = () => `<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="12" y="2.5" width="16" height="5" rx="1.8" fill="var(--accent)"/><path d="M9.5 9h21q3.5 0 3.5 3.5v19.5q0 4-4 4H10q-4 0-4-4V12.5Q6 9 9.5 9z" fill="var(--gold-bg)" stroke="var(--ink)" stroke-width="2.2"/><g font-family="var(--font-display)" font-weight="800" font-size="7.5" text-anchor="middle" fill="var(--card)"><g transform="rotate(4 20 19)"><rect x="15.5" y="14.5" width="9" height="9" rx="2" fill="var(--c2)"/><text x="20" y="21.6">a</text></g><g transform="rotate(-8 14.5 28)"><rect x="10" y="23.5" width="9" height="9" rx="2" fill="var(--c0)"/><text x="14.5" y="30.4">é</text></g><g transform="rotate(7 25.5 28.5)"><rect x="21" y="24" width="9" height="9" rx="2" fill="var(--c1)"/><text x="25.5" y="31">ß</text></g></g></svg>`;
 function topBar(title, back) {
-  const right = S.view === "home" && isParent() ? `<button class="btn-ghost btn-sm" data-act="open-parent">Beheer</button>` : `<span style="width:64px"></span>`;
+  const help = ["home", "kid", "parent"].includes(S.view) ? `<button class="btn-ghost btn-sm help-btn" data-act="help" aria-label="Uitleg: hoe werkt Woordjespot?">?</button>` : "";
+  const right = S.view === "home" && isParent() ? `<div class="row" style="gap:6px;flex-wrap:nowrap">${help}<button class="btn-ghost btn-sm" data-act="open-parent">Beheer</button></div>` : help || `<span style="width:64px"></span>`;
   return `<div class="top">
     ${back ? `<button class="btn-ghost btn-sm" data-act="${back}">← Terug</button>` : `<div class="brand">${brandMark()}<h1>Woordjespot</h1></div>`}
     ${title ? `<h2 style="flex:1;text-align:center;font-size:1.1rem">${esc(title)}</h2>` : ""}
@@ -232,6 +235,7 @@ function viewWelcome() {
     <button class="btn-block" data-act="go-auth">Ik ben ouder</button>
     <button class="btn-block btn-ghost" data-act="go-pcode">Ik heb een oudercode</button>
     <p class="small muted" style="text-align:center">Kinderen hebben geen account nodig. Papa of mama maakt het gezin aan en geeft je een gezinscode.</p>
+    <button class="linkbtn" style="align-self:center" data-act="tour-open" data-v="parent">Hoe werkt Woordjespot? Bekijk de uitleg</button>
   </div>`;
 }
 function viewJoin() {
@@ -655,7 +659,89 @@ function viewEdit() {
   </div></div>`;
 }
 
+/* ---------- uitleg-wizard (rondleiding) ---------- */
+const TOUR_SEEN = t => "wp-tour-" + t;
+function tourKid() {
+  const k = kidById(S.kidId);
+  return k ? { ...k } : { id: "demo", name: "Jij", color: 0, avatar: "🦊", goal: 500, prize: "Een bioscoopkaartje", langs: ["fr"] };
+}
+const demo = (inner, k) => `<div class="tour-demo" aria-hidden="true" ${k ? kidStyle(k) : `style="--kid:var(--accent)"`}>${inner}</div>`;
+function tourSteps(track) {
+  const st = settings(), cap = st.dailyCap, k = tourKid(), L = LANGS[(k.langs || [])[0]] || LANGS.fr;
+  const lk = L === LANGS.de ? "de" : L === LANGS.en ? "en" : "fr";
+  const ex = { fr: ["de hond", "le chien", "la chatte", "le cheval"], de: ["de hond", "der Hund", "die Katze", "das Pferd"], en: ["de hond", "the dog", "the cat", "the horse"] }[lk];
+  const ty = { fr: ["fille", "la fille"], de: ["Mädchen", "das Mädchen"], en: ["girl", "the girl"] }[lk];
+  if (track === "kid") return [
+    { t: `Welkom${k.id !== "demo" ? ", " + k.name : ""}!`, d: `Met Woordjespot oefen je je woordjes en spaar je punten. Elke punt valt als pepernoot in jouw spaarpot. Is de pot vol, dan krijg je je prijs.`,
+      v: demo(`<div class="hero">${jarSVG(k, .62)}<div class="stack" style="gap:6px"><div><span class="num bigpts">310</span> <span class="muted">/ ${k.goal || 500} punten</span></div><div class="bar"><i style="width:62%"></i></div><p class="small">Nog <b>${Math.max(0, (k.goal || 500) - 310)}</b> tot 🎁 <b>${esc(k.prize || "je prijs")}</b></p></div></div>`, k) },
+    { t: "1. Kies je woorden", d: `Vink aan welke lijsten je wilt oefenen; je mag er ook meer tegelijk kiezen. Het balkje erachter laat zien hoeveel woorden je al <b>kent</b>: een woord ken je als je het 3× achter elkaar goed hebt.`,
+      v: demo(`<div class="listpick"><label class="tour-hl"><input type="checkbox" checked tabindex="-1"><span>${esc(L.name)} H2 woordenlijst A</span><span class="meta"><span class="minibar"><i style="width:70%"></i></span>14/20</span></label><label><input type="checkbox" tabindex="-1"><span>${esc(L.name)} H1 woordenlijst B</span><span class="meta"><span class="minibar"><i style="width:100%"></i></span>18/18</span></label></div>`, k) },
+    { t: "2. Kies hoe je oefent", d: `<b>Flitsen</b> (2 pt): je ziet het woord, bedenkt het antwoord en draait de kaart om. Eerlijk zeggen of je het wist!<br><b>Kiezen</b> (5 pt): kies uit 4 antwoorden. Fout kost 1 punt.<br><b>Typen</b> (10 pt): typ het woord zelf. Bijna goed geeft 6, fout kost 2. Je punten gaan nooit onder nul.`,
+      v: demo(`<div class="modes"><div class="mode"><em>2 pt</em><b>Flitsen</b><span>opwarmen</span></div><div class="mode"><em>5 pt</em><b>Kiezen</b><span>4 opties</span></div><div class="mode tour-hl" aria-pressed="true"><em>10 pt</em><b>Typen</b><span>echt kennen</span></div></div>`, k) },
+    { t: "3. Kies de richting", d: `Vertaal je van het Nederlands naar het ${esc(L.name)}, andersom, of door elkaar? Voor een toets is <b>NL → ${esc(L.code)}</b> met Typen het beste: dat is het moeilijkst en levert de meeste punten op.`,
+      v: demo(`<div class="seg"><button tabindex="-1" class="tour-hl" aria-pressed="true">NL → ${esc(L.code)}</button><button tabindex="-1">${esc(L.code)} → NL</button><button tabindex="-1">Door elkaar</button></div>`, k) },
+    { t: "4. Een vraag beantwoorden", d: `Bovenaan zie je hoe ver je bent, je reeks 🔥 en je punten van dit rondje. Bij Kiezen tik je op een antwoord; groen is goed, rood is fout en dan zie je meteen het juiste antwoord.`,
+      v: demo(`<div class="ptop"><span class="btn-ghost btn-sm" style="padding:4px 10px">✕</span><div class="bar"><i style="width:40%"></i></div><span class="num small">4/10</span><span class="streak">🔥3</span><span class="num pts-chip">+25</span></div><div class="qcard" style="margin-top:10px"><div class="label">Vertaal naar het ${esc(L.name)}</div><div class="qword" style="font-size:1.6rem">${esc(ex[0])}</div><div class="choices"><div class="choice ok">${esc(ex[1])}</div><div class="choice">${esc(ex[2])}</div><div class="choice">${esc(ex[3])}</div></div></div>`, k) },
+    { t: "5. Typen: zo wordt er nagekeken", d: `<b>Hoofdletters</b> maken niet uit. Vergeet je een <b>accent</b> of het <b>lidwoord</b>? Dan is het "bijna goed". Wat <b>tussen haakjes</b> staat hoef je niet te typen. Staan er meer betekenissen, dan is er één genoeg. Met de knopjes typ je letters als é, ç of ß, en de <b>Hint</b> geeft de eerste letters (dan telt een goed antwoord als bijna goed).`,
+      v: demo(`<div class="qcard"><div class="qword" style="font-size:1.6rem">het meisje</div><div class="tour-input">${esc(ty[0])}<span class="caret"></span></div><div class="fb near">Bijna! Vergeet het lidwoord niet. <span class="pts-pop">+6</span><span class="ans">Het juiste antwoord: <b>${esc(ty[1])}</b></span></div></div>`, k) },
+    { t: "6. Bonuspunten", d: `🔥 <b>5 goed op rij</b>: vanaf dan krijg je dubbele punten, zolang je reeks doorgaat.<br>💪 Had je een woord eerst <b>fout</b> en daarna <b>3× goed</b>? Dan krijg je <b>15 bonuspunten</b>.<br>⭐ 3× achter elkaar goed = woord <b>gekend</b>. Een gekend woord levert daarna de helft van de punten op, dus oefen vooral wat je nog niet kent.`,
+      v: demo(`<div class="tour-badges"><div class="card"><span class="tour-big">🔥</span><b>5 op rij</b><span class="small muted">dubbele punten</span></div><div class="card"><span class="tour-big">💪</span><b>+15</b><span class="small muted">fout → 3× goed</span></div><div class="card"><span class="tour-big">⭐</span><b>Gekend</b><span class="small muted">3× goed</span></div></div>`, k) },
+    { t: "7. Je prijs halen", d: `Is je pot vol? Dan verschijnt de knop <b>Prijs claimen</b>. Papa of mama vult de pincode in en je krijgt je prijs. Daarna begint je pot opnieuw.${cap > 0 ? ` Je kunt per dag maximaal <b>${cap} punten</b> verdienen; oefenen mag daarna nog steeds.` : ""}${st.team.enabled && S.kids.length > 1 ? ` Al je punten tellen óók voor de <b>samen-pot</b>: ${esc(st.team.prize)}. Help elkaar!` : ""}`,
+      v: demo(`<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>Laat papa of mama de pincode invullen, dan krijg je: <b>${esc(k.prize || "je prijs")}</b></p><span class="btn btn-primary tour-hl" style="background:var(--gold);color:#1a1209;text-align:center">Prijs claimen</span></div>`, k) },
+  ];
+  const fam = S.family, code = fam?.join_code || "ABC123";
+  return [
+    { t: "Welkom bij Woordjespot", d: `Jij beheert alles als ouder: kinderen, prijzen, woordenlijsten en instellingen. Kinderen hebben <b>geen account</b> nodig; ze doen mee met de gezinscode. Deze uitleg loopt in een paar stappen alles met je door.`,
+      v: demo(`<div class="tour-flow"><div class="card"><span class="tour-big">🧑</span><b>Ouder</b><span class="small muted">account + Beheer</span></div><span class="tour-arrow">→</span><div class="card"><span class="tour-big">📱</span><b>Kind</b><span class="small muted">gezinscode</span></div></div>`) },
+    { t: "1. Kinderen toevoegen", d: `Ga naar <b>Beheer → Kinderen</b> en tik op <b>+ Kind toevoegen</b>. Vul per kind in: naam, hoeveel punten nodig zijn, de prijs, de vakken, een kleur en een plaatje. Vergeet niet op <b>Opslaan</b> te tikken. Hier kun je ook punten bijgeven of afhalen.`,
+      v: demo(`<div class="card stack"><div class="grid2"><div class="field"><span class="label">Naam</span><div class="tour-input">Sam</div></div><div class="field"><span class="label">Punten nodig</span><div class="tour-input">500</div></div></div><div class="field"><span class="label">Prijs</span><div class="tour-input">Een nieuw spelletje</div></div><span class="btn btn-primary tour-hl" style="text-align:center">Opslaan</span></div>`) },
+    { t: "2. Woordenlijsten maken", d: `<b>Beheer → Woordenlijsten → + Nieuwe lijst</b>. Kies het vak en voor wie de lijst is. Vul de woordjes op een van deze manieren in:<br>📷 <b>Woordjes-scanner</b>: foto maken, de scanner zet de lijst klaar.<br>📋 <b>Plakken</b>: één paar per regel, Nederlands links: <i>de hond = le chien</i>.<br>✏️ <b>Zelf typen</b> in de tabel.`,
+      v: demo(`<div class="card stack"><span class="btn btn-primary scanbtn tour-hl" style="text-align:center">📷 Open de woordjes-scanner</span><div class="tour-input" style="white-space:pre-line;min-height:0">de hond = le chien\nmeedoen; deelnemen = participer\ndansen (zij danst) = danser (elle danse)</div></div>`) },
+    { t: "3. Slim schrijven in een lijst", d: `Meerdere betekenissen scheid je met <b>;</b> &nbsp;(alle zijn goed). Vervoegingen en meervouden zet je <b>tussen haakjes</b>; die hoeven kinderen niet te typen. Na de toets tik je op <b>Verbergen</b>, dan oefenen ze alleen wat nu telt. Woorden met hetzelfde vraagwoord in de geoefende lijsten rekenen elkaars antwoord goed.`,
+      v: demo(`<div class="card"><div class="lrow"><div class="t"><b>Frans H2 Magazine</b><span class="small muted">24 woorden · Sam</span></div><span class="btn btn-sm btn-ghost">Verbergen</span></div><div class="lrow"><div class="t"><b>Frans H1 Studio</b><span class="small muted">20 woorden · Sam · verborgen</span></div><span class="btn btn-sm btn-ghost tour-hl">Tonen</span></div></div>`) },
+    { t: "4. Telefoons van de kinderen", d: `Bij <b>Beheer → Instellingen</b> staat de <b>gezinscode</b>. Op de telefoon van een kind open je woordjespot.nl, tik je op "Ik heb een gezinscode" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account.`,
+      v: demo(`<div class="card stack"><div class="label">Gezinscode voor de kinderen</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div>`) },
+    { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""} en de <b>samen-pot</b>: alle punten tellen ook voor een gezamenlijke prijs.`,
+      v: demo(`<div class="card stack" style="--kid:var(--gold)"><div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(st.team.prize)}</h3></div><span class="num" style="font-size:1.3rem">540<span class="muted small"> / ${st.team.goal}</span></span></div><div class="bar gold"><i style="width:${pct(540, st.team.goal)}%"></i></div></div>`) },
+    { t: "6. Prijzen geven", d: `Is een pot vol, dan ziet het kind <b>Prijs claimen</b>. Op de telefoon van het kind vul jij de <b>pincode</b> in; op jouw eigen telefoon bevestig je met één tik. De pincode wijzig je bij Instellingen. Gegeven prijzen zie je terug bij het kind in Beheer.`,
+      v: demo(`<div class="modal" style="max-width:none;box-shadow:0 0 0 1px var(--line)"><h3>Prijs bevestigen</h3><p class="small muted">Papa of mama: vul de pincode in.</p><div class="pin tour-input tour-hl" style="text-align:center;letter-spacing:.4em">••••</div></div>`) },
+    { t: "Klaar om te beginnen!", d: `Deze uitleg vind je altijd terug via de knop <b>?</b> bovenaan. Tik op <b>?</b> in het scherm van een kind (of op de link hieronder) voor de uitleg voor kinderen; leuk om samen door te lopen.`,
+      v: demo(`<div class="tour-flow"><span class="tour-help tour-hl">?</span></div>`) },
+  ];
+}
+function openTour(track, auto) {
+  S.tour = { track, i: 0, auto: !!auto };
+  render();
+  document.querySelector(".tour [data-act=tour-next]")?.focus();
+}
+function closeTour() {
+  if (S.tour) lsSet(TOUR_SEEN(S.tour.track), 1);
+  S.tour = null; render();
+}
+function tourMove(d) {
+  const T = S.tour; if (!T) return;
+  const n = tourSteps(T.track).length;
+  if (T.i + d >= n) { closeTour(); return; }
+  T.i = Math.max(0, T.i + d); render();
+  document.querySelector(".tour [data-act=tour-next]")?.focus();
+}
+function tourHtml() {
+  const T = S.tour; if (!T) return "";
+  const steps = tourSteps(T.track), s = steps[T.i], last = T.i === steps.length - 1;
+  const other = T.track === "parent" ? "kid" : isParent() || !S.member ? "parent" : null;
+  return `<div class="overlay" data-act="tour-bg"><div class="modal tour pop" role="dialog" aria-modal="true" aria-labelledby="tour-t">
+    <div class="row between"><span class="label">${T.track === "kid" ? "Uitleg voor kinderen" : "Uitleg voor ouders"} · ${T.i + 1}/${steps.length}</span><button class="btn-ghost btn-sm" data-act="tour-close" aria-label="Uitleg sluiten">✕</button></div>
+    <div class="tour-stage">${s.v}</div>
+    <h2 id="tour-t">${esc(s.t)}</h2>
+    <p class="tour-text">${s.d}</p>
+    <div class="tour-dots" aria-label="Stappen">${steps.map((_, i) => `<button data-act="tour-go" data-i="${i}" aria-label="Stap ${i + 1}" aria-current="${i === T.i}"></button>`).join("")}</div>
+    <div class="grid2 tour-nav"><button class="btn-ghost" data-act="tour-prev" ${T.i === 0 ? "disabled" : ""}>← Vorige</button><button class="btn-primary" style="--kid:var(--accent)" data-act="tour-next">${last ? "Klaar" : "Volgende →"}</button></div>
+    ${last && other ? `<button class="linkbtn" data-act="tour-open" data-v="${other}">${other === "kid" ? "Bekijk ook de uitleg voor kinderen" : "Bekijk de uitleg voor ouders"}</button>` : ""}
+  </div></div>`;
+}
+
 function modalHtml() {
+  if (S.tour) return tourHtml();
   const M = S.modal; if (!M) return "";
   if (M.type === "pin") return `<div class="overlay" data-act="close-modal-bg"><form class="modal pop" data-form="pin">
       <h3>${esc(M.title)}</h3><p class="small muted">${esc(M.text)}</p>
@@ -878,6 +964,13 @@ $app.addEventListener("click", async e => {
       S.parentTab = el.dataset.v; render();
       if (S.parentTab === "settings") { const r = await sb.from("members").select("user_id", { count: "exact", head: true }).eq("family_id", S.family.id).eq("role", "device"); S.deviceCount = r.count ?? 0; render(); }
       break;
+    case "help": openTour(S.view === "kid" || !isParent() ? "kid" : "parent"); break;
+    case "tour-open": openTour(el.dataset.v); break;
+    case "tour-next": tourMove(1); break;
+    case "tour-prev": tourMove(-1); break;
+    case "tour-go": S.tour.i = +el.dataset.i; render(); break;
+    case "tour-close": closeTour(); break;
+    case "tour-bg": if (e.target === el) closeTour(); break;
     case "close-modal": S.modal = null; render(); break;
     case "close-modal-bg": if (e.target === el) { S.modal = null; render(); } break;
     case "modal-ok": { const cb = S.modal?.onOk; S.modal = null; render(); cb && cb(); break; }
@@ -1068,8 +1161,17 @@ $app.addEventListener("submit", async e => {
 });
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && S.view === "practice" && S.practice?.state === "answered" && document.activeElement?.dataset?.act !== "next") { e.preventDefault(); next(); }
+  if (S.tour) {
+    if (e.key === "Escape") closeTour();
+    else if (e.key === "ArrowRight" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) tourMove(1);
+    else if (e.key === "ArrowLeft" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) tourMove(-1);
+    return;
+  }
   if (e.key === "Escape" && S.modal) { S.modal = null; render(); }
 });
+let tourX = null;
+$app.addEventListener("touchstart", e => { tourX = S.tour && e.target.closest(".tour") ? e.touches[0].clientX : null; }, { passive: true });
+$app.addEventListener("touchend", e => { if (tourX === null || !S.tour) return; const dx = e.changedTouches[0].clientX - tourX; tourX = null; if (Math.abs(dx) > 60) tourMove(dx < 0 ? 1 : -1); }, { passive: true });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
 setInterval(() => { if (document.visibilityState === "visible" && liveViews.has(S.view) && !S.modal) refresh(); }, 60000);
 
