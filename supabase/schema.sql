@@ -11,7 +11,7 @@ create table if not exists public.families (
   id          uuid primary key default gen_random_uuid(),
   name        text not null default 'Ons gezin',
   join_code   text not null unique,          -- voor de telefoons van de kinderen
-  parent_code text not null unique,          -- voor een tweede ouder
+  parent_code text not null unique,          -- niet meer in gebruik (oudercode vervallen in versie 16); twee ouders delen één account
   settings    jsonb not null default '{"dailyCap":150,"team":{"enabled":true,"goal":800,"prize":"Samen naar de film","spent":0}}',
   created_at  timestamptz not null default now()
 );
@@ -236,7 +236,8 @@ begin
   return fid;
 end $$;
 
--- Telefoon van een kind (of tweede ouder) sluit zich aan met een code
+-- Telefoon van een kind sluit zich aan met een code (gezinscode of code van een kind).
+-- De oudercode is vervallen (versie 16): twee ouders gebruiken hetzelfde account.
 create or replace function public.join_family(p_code text) returns text
 language plpgsql security definer set search_path = public as $$
 declare fid uuid; kid uuid; r text; c text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
@@ -248,12 +249,7 @@ begin
     select kc.family_id, kc.kid_id into fid, kid from public.kid_codes kc where kc.code = c;
     if fid is not null then r := 'kid';
     else
-      select id into fid from public.families where parent_code = c;
-      if fid is null then raise exception 'Deze code klopt niet'; end if;
-      if coalesce((auth.jwt()->>'is_anonymous')::boolean, false) then
-        raise exception 'Dit is een oudercode. Log in als ouder om hem te gebruiken.';
-      end if;
-      r := 'parent';
+      raise exception 'Deze code klopt niet';
     end if;
   end if;
   insert into public.members(user_id, family_id, role, kid_id) values (auth.uid(), fid, r, kid)
@@ -487,20 +483,17 @@ begin
   if exists (select 1 from public.kid_codes where code = c) then
     raise exception 'Deze code is al in gebruik. Kies een andere.';
   end if;
-  if exists (select 1 from public.families where parent_code = c and id = public.my_family()) then
-    raise exception 'Kies een andere code dan je oudercode';
-  end if;
   update public.families set join_code = c where id = public.my_family();
   return c;
 end $$;
 
--- Codes ophalen (alleen ouders): gezinscode, oudercode en de code van elk kind
+-- Codes ophalen (alleen ouders): gezinscode en de code van elk kind
 create or replace function public.family_codes() returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare fid uuid := public.my_family();
 begin
   if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
-  return (select jsonb_build_object('join_code', f.join_code, 'parent_code', f.parent_code,
+  return (select jsonb_build_object('join_code', f.join_code,
             'kids', coalesce((select jsonb_object_agg(kc.kid_id, kc.code) from public.kid_codes kc where kc.family_id = fid), '{}'::jsonb))
           from public.families f where f.id = fid);
 end $$;
@@ -678,7 +671,7 @@ begin
   if coalesce(new.is_anonymous, false) or new.email is null then return new; end if;
   perform public.send_mail('Nieuw account bij Woordjespot: ' || new.email,
     '<p><b>' || public.html_esc(new.email) || '</b> heeft een ouderaccount aangemaakt.</p>'
-    || '<p>Het account moet nog bevestigd worden via de mail die deze ouder krijgt. Daarna maakt de ouder een gezin aan of doet mee met een oudercode.</p>');
+    || '<p>Het account moet nog bevestigd worden via de mail die deze ouder krijgt. Daarna maakt de ouder een gezin aan.</p>');
   return new;
 exception when others then return new;
 end $$;
@@ -687,7 +680,7 @@ drop trigger if exists woordjespot_new_user on auth.users;
 create trigger woordjespot_new_user after insert on auth.users
   for each row execute function public.notify_new_user();
 
--- Melding: een ouder maakt een gezin aan, of sluit aan bij een bestaand gezin met de oudercode
+-- Melding: een ouder maakt een gezin aan (of, bij oude gegevens, wordt tweede ouder)
 create or replace function public.notify_new_parent() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare f public.families; mail text; nparents int;
@@ -701,7 +694,7 @@ begin
       '<p><b>' || public.html_esc(mail) || '</b> heeft het gezin <b>' || public.html_esc(f.name) || '</b> aangemaakt.</p>');
   else
     perform public.send_mail('Tweede ouder bij ' || f.name,
-      '<p><b>' || public.html_esc(mail) || '</b> doet nu als ouder mee in het gezin <b>' || public.html_esc(f.name) || '</b> (met de oudercode).</p>');
+      '<p><b>' || public.html_esc(mail) || '</b> doet nu als ouder mee in het gezin <b>' || public.html_esc(f.name) || '</b>.</p>');
   end if;
   return new;
 exception when others then return new;

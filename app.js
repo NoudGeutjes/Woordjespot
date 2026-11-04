@@ -159,7 +159,7 @@ async function loadAll() {
   if (isParent()) {
     const c = await sb.rpc("family_codes");
     if (!c.error) S.codes = c.data;
-    else { const o = await sb.from("families").select("join_code, parent_code").eq("id", fid).single(); if (!o.error) S.codes = { ...o.data, kids: null }; }
+    else { const o = await sb.from("families").select("join_code").eq("id", fid).single(); if (!o.error) S.codes = { ...o.data, kids: null }; }
   }
   S.lists = Object.fromEntries((l.data || []).map(x => [x.id, x]));
   for (const row of p.data || []) {
@@ -183,12 +183,7 @@ async function route() {
     if (S.recovery && S.session) { S.view = "auth"; S.authMode = "newpass"; S.authMsg = "Kies een nieuw wachtwoord."; render(); return; }
     if (!S.session) { S.view = S.joinCode ? "join" : "welcome"; render(); return; }
     await loadMember();
-    const pend = lsGet("wp-pcode");
-    if (!S.member && pend && !S.session.user.is_anonymous) {
-      lsSet("wp-pcode", null);
-      const r = await sb.rpc("join_family", { p_code: pend });
-      if (r.error) toast(errMsg(r.error)); else { await loadMember(); if (S.member) toast("Je bent nu ouder in dit gezin"); }
-    }
+    lsSet("wp-pcode", null);  // restje van de oudercode (vervallen in versie 16)
     if (!S.member) { S.view = S.session.user.is_anonymous ? "join" : "setup"; render(); return; }
     helloDevice();
     await loadAll();
@@ -323,8 +318,7 @@ function viewWelcome() {
     <div class="welcome-hero">${brandMark()}<h1>Woordjespot</h1><p class="muted">Woordjes oefenen voor Frans, Duits, Engels en meer. Met punten, een spaarpot en een prijs als je genoeg hebt gespaard.</p></div>
     <button class="btn-primary btn-block" style="--kid:var(--accent);min-height:56px;font-size:1.1rem" data-act="go-join">Ik heb een code</button>
     <button class="btn-block" data-act="go-auth">Ik ben ouder</button>
-    <button class="btn-block btn-ghost" data-act="go-pcode">Ik heb een oudercode</button>
-    <p class="small muted" style="text-align:center">Kinderen hebben geen account nodig. Papa of mama maakt het gezin aan en geeft je een code.</p>
+    <p class="small muted" style="text-align:center">Kinderen hebben geen account nodig. Papa of mama maakt het gezin aan en geeft je een code. Twee ouders gebruiken samen hetzelfde account.</p>
     <button class="linkbtn" style="align-self:center" data-act="tour-open" data-v="parent">Hoe werkt Woordjespot? Bekijk de uitleg</button>
   </div>`;
 }
@@ -355,12 +349,6 @@ function viewSetup() {
       <div class="field"><label class="label" for="fpin">Pincode voor prijzen (4-8 cijfers)</label><input id="fpin" type="password" inputmode="numeric" maxlength="8" required>
         <span class="small muted">Op de telefoon van een kind vul je deze code in als je een prijs geeft.</span></div>
       <button class="btn-primary" style="--kid:var(--accent)" type="submit" ${S.busy ? "disabled" : ""}>Gezin maken</button>
-    </form>
-    <form class="card stack" data-form="join-parent">
-      <h3>Ik heb een oudercode</h3>
-      <p class="small muted">Heeft je partner het gezin al gemaakt? Vul dan de oudercode in die bij Beheer → Instellingen staat.</p>
-      <input id="pcode" style="text-transform:uppercase;letter-spacing:.15em" maxlength="10" autocomplete="off" aria-label="Oudercode">
-      <button type="submit" ${S.busy ? "disabled" : ""}>Aansluiten</button>
     </form>
     <div class="footer"><button class="linkbtn" data-act="logout">Uitloggen</button></div>
   </div>`;
@@ -727,14 +715,10 @@ function viewParent() {
           <div class="stack" style="margin-top:8px">
             <p class="small muted">6 tot 10 letters of cijfers. Kies iets wat niet makkelijk te raden is, want met deze code kom je in jullie gezin. Telefoons die al meedoen blijven aangemeld.</p>
             <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. TIJGER77" aria-label="Eigen gezinscode" autocapitalize="characters" style="text-transform:uppercase"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
-          </div></details></div>
-      <div class="card stack"><h3>Oudercode</h3>
-        <div class="code">${esc(S.codes?.parent_code || "…")}</div>
-        <p class="small muted">Voor je partner: maak een eigen account en vul deze code in. Geef hem niet aan de kinderen.</p>
-        <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt nieuwe codes maken?" : "Nieuwe codes maken"}</button></div>
-      <form class="card stack" data-form="join-parent2" autocomplete="off"><h3>Aansluiten bij een ander gezin</h3>
-        <p class="small muted">Heeft je partner het gezin al gemaakt en heb jij per ongeluk een eigen gezin? Vul dan hier de oudercode van je partner in. Je verlaat dan dit gezin.</p>
-        <div class="grid2"><input id="pcode2" style="text-transform:uppercase;letter-spacing:.15em" maxlength="10" placeholder="Oudercode" aria-label="Oudercode van een ander gezin" autocapitalize="characters"><button type="submit" ${dis}>Aansluiten</button></div></form>
+          </div></details>
+        <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt een nieuwe gezinscode maken?" : "Nieuwe gezinscode laten maken"}</button></div>
+      <div class="card stack"><h3>Twee ouders</h3>
+        <p class="small muted">Wil de andere ouder ook beheren? Log dan op die telefoon in met hetzelfde e-mailadres en wachtwoord als jij.</p></div>
       <div class="card stack"><h3>Gezin</h3>
         <div class="field"><label class="label" for="fam-name">Naam</label><input id="fam-name" value="${esc(S.family.name)}" maxlength="40"></div>
         <div class="field"><label class="label" for="cap">Maximaal te verdienen punten per kind per dag (0 = geen maximum)</label><input id="cap" type="number" min="0" step="10" inputmode="numeric" value="${st.dailyCap}"></div>
@@ -846,7 +830,7 @@ function tourSteps(track) {
       v: demo(`<div class="card stack"><span class="btn btn-primary scanbtn tour-hl" style="text-align:center">📷 Open de woordjes-scanner</span><div class="tour-input" style="white-space:pre-line;min-height:0">de hond = le chien\nmeedoen; deelnemen = participer\ndansen (zij danst) = danser (elle danse)</div></div>`) },
     { t: "3. Slim schrijven in een lijst", d: `Meerdere betekenissen scheid je met <b>;</b> &nbsp;(alle zijn goed). Vervoegingen en meervouden zet je <b>tussen haakjes</b>; die hoeven kinderen niet te typen. Na de toets tik je op <b>Verbergen</b>, dan oefenen ze alleen wat nu telt. Woorden met hetzelfde vraagwoord in de geoefende lijsten rekenen elkaars antwoord goed.`,
       v: demo(`<div class="card"><div class="lrow"><div class="t"><b>Frans H2 Magazine</b><span class="small muted">24 woorden · Sam</span></div><span class="btn btn-sm btn-ghost">Verbergen</span></div><div class="lrow"><div class="t"><b>Frans H1 Studio</b><span class="small muted">20 woorden · Sam · verborgen</span></div><span class="btn btn-sm btn-ghost tour-hl">Tonen</span></div></div>`) },
-    { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. Je kunt de code daar ook zelf kiezen; het kind kan dat ook op de eigen telefoon. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account. Bij <b>Instellingen → Telefoons van de kinderen</b> zie je welke telefoons gekoppeld zijn, voor wie ze oefenen en wanneer ze voor het laatst gebruikt zijn. Daar kun je een telefoon een naam geven of hem <b>ontkoppelen</b>.`,
+    { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. Je kunt de code daar ook zelf kiezen; het kind kan dat ook op de eigen telefoon. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Wil de andere ouder ook beheren? Die logt in met <b>hetzelfde account</b> als jij. Bij <b>Instellingen → Telefoons van de kinderen</b> zie je welke telefoons gekoppeld zijn, voor wie ze oefenen en wanneer ze voor het laatst gebruikt zijn. Daar kun je een telefoon een naam geven of hem <b>ontkoppelen</b>.`,
       v: demo(`<div class="card stack"><div class="label">Eigen code van ${esc(kname)}</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div><div class="card" style="margin-top:10px"><div class="lrow devrow"><span class="devicon">📱</span><div class="t"><b>iPhone · app op beginscherm</b><span class="small">Oefent voor ${esc(kname)}</span><span class="small muted" style="display:block">laatst gebruikt vandaag 19:42</span></div><span class="btn btn-sm btn-danger tour-hl">Ontkoppelen</span></div></div>`) },
     { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen bij Kiezen en Typen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Flitsen kijkt het kind zelf na en telt daarom niet mee voor bonussen en gekende woorden. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""}; dat bewaakt de server, dus de datum op de telefoon verzetten helpt niet. De <b>samen-pot</b>: alle geoefende punten tellen ook voor een gezamenlijke prijs. Oefent een kind op twee toestellen, dan tellen de punten van allebei.`,
       v: demo(`<div class="card stack" style="--kid:var(--gold)"><div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(st.team.prize)}</h3></div><span class="num" style="font-size:1.3rem">540<span class="muted small"> / ${st.team.goal}</span></span></div><div class="bar gold"><i style="width:${pct(540, st.team.goal)}%"></i></div></div>`) },
@@ -1053,7 +1037,6 @@ $app.addEventListener("click", async e => {
     case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;
     case "go-join": S.view = "join"; render(); document.getElementById("jcode")?.focus(); break;
     case "go-auth": S.view = "auth"; S.authMode = "login"; S.authMsg = null; render(); break;
-    case "go-pcode": S.view = "auth"; S.authMode = "signup"; S.authMsg = "Met een oudercode word je tweede ouder in een gezin dat al bestaat. Maak eerst een eigen account (of log in als je er al een hebt). Daarna vul je de oudercode in."; render(); break;
     case "auth-mode": S.authMode = el.dataset.v; S.authMsg = null; render(); break;
     case "home": S.view = "home"; S.practice = null; render(); refresh(); break;
     case "kid": S.view = "kid"; render(); refresh(); break;
@@ -1171,7 +1154,7 @@ $app.addEventListener("click", async e => {
       await busy(async () => must(await sb.rpc("set_pin", { p_pin: v })), "Pincode gewijzigd"); break; }
     case "new-codes":
       if (!S.confirmCodes) { S.confirmCodes = true; render(); break; }
-      S.confirmCodes = false; await busy(async () => { must(await sb.rpc("new_codes")); await loadAll(); }, "Nieuwe codes gemaakt. Telefoons die al meedoen blijven aangemeld."); break;
+      S.confirmCodes = false; await busy(async () => { must(await sb.rpc("new_codes")); await loadAll(); }, "Nieuwe gezinscode gemaakt. Telefoons die al meedoen blijven aangemeld."); break;
     case "set-join-code": {
       const v = document.getElementById("own-code").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
       if (v.length < 6 || v.length > 10) { toast("Kies een code van 6 tot 10 letters of cijfers"); break; }
@@ -1194,7 +1177,7 @@ $app.addEventListener("click", async e => {
 async function logout() {
   try {
     if (!isParent() && S.session) await sb.from("members").delete().eq("user_id", S.session.user.id);
-    await sb.auth.signOut();
+    await sb.auth.signOut({ scope: "local" });
   } catch {}
   Object.assign(S, { session: null, member: null, family: null, kids: [], lists: {}, progress: {}, view: "welcome", modal: null });
   render();
@@ -1234,17 +1217,9 @@ $app.addEventListener("submit", async e => {
       if (!data.session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; data = { session: r.data.session }; }
       S.session = data.session;
       const r = await sb.rpc("join_family", { p_code: code });
-      if (r.error && String(r.error.message || "").includes("oudercode")) {
-        lsSet("wp-pcode", code); S.joinCode = "";
-        if (S.session?.user?.is_anonymous) { await sb.auth.signOut(); S.session = null; }
-        S.view = "auth"; S.authMode = "signup";
-        S.authMsg = "Dit is een oudercode. Maak een eigen account (of log in als je er al een hebt); daarna word je meteen ouder in dit gezin.";
-        return;
-      }
       if (r.error) throw r.error;
       S.joinCode = "";
     });
-    if (S.view === "auth") { render(); return; }
     if (S.session && !S.joinCode) { S.view = "loading"; render(); route(); }
   }
   if (f === "auth") {
@@ -1280,12 +1255,6 @@ $app.addEventListener("submit", async e => {
     if (!/^\d{4,8}$/.test(pin)) { toast("Kies een pincode van 4 tot 8 cijfers"); return; }
     const ok = await busy(async () => must(await sb.rpc("create_family", { p_name: g("fname").value.trim(), p_pin: pin })));
     if (ok) { S.parentTab = "kids"; await loadMember(); await loadAll(); S.view = "parent"; render(); toast("Gezin gemaakt! Voeg nu je kinderen toe."); }
-  }
-  if (f === "join-parent" || f === "join-parent2") {
-    const code = g(f === "join-parent" ? "pcode" : "pcode2").value.trim(); if (!code) { toast("Vul de oudercode in"); return; }
-    if (f === "join-parent2" && code.toUpperCase().replace(/[^A-Z0-9]/g, "") === String(S.codes?.parent_code || "").toUpperCase()) { toast("Dit is de oudercode van je eigen gezin"); return; }
-    const ok = await busy(async () => must(await sb.rpc("join_family", { p_code: code })));
-    if (ok) { S.view = "loading"; render(); route(); }
   }
 });
 document.addEventListener("keydown", e => {
