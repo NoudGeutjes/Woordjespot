@@ -319,7 +319,7 @@ function viewKid() {
       </div>
     </div>
     ${ready ? `<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>${isParent() ? "Geef de prijs:" : "Laat papa of mama de pincode invullen, dan krijg je:"} <b>${esc(k.prize)}</b></p><button class="btn-primary" style="background:var(--gold);color:#1a1209" data-act="claim-kid">Prijs claimen</button></div>` : ""}
-    ${capLeft === 0 && !ready ? `<div class="card small"><b>Je hebt vandaag al ${settings().dailyCap} punten verdiend, het maximum!</b> Oefenen mag nog steeds, maar punten tellen pas morgen weer, erbij én eraf.</div>` : ""}
+    ${capLeft === 0 && !ready ? `<div class="card small"><b>Je hebt vandaag al ${settings().dailyCap} punten verdiend, het maximum!</b> Oefenen mag nog steeds. Raak je punten kwijt door een fout antwoord, dan kun je die vandaag weer terugverdienen.</div>` : ""}
     ${langs.length > 1 ? `<div class="seg">${langs.map(l => `<button data-act="set-lang" data-v="${l}" aria-pressed="${S.sel.lang === l}">${esc(LANGS[l]?.name || l)}</button>`).join("")}</div>` : ""}
     <section class="stack"><div class="label">Welke woorden?</div><div class="listpick">${listHtml}</div></section>
     <section class="stack"><div class="label">Hoe wil je oefenen?</div>
@@ -403,15 +403,17 @@ function award(result) {
   if (settings().dailyCap > 0) {
     if (p.day?.d !== today()) p.day = { d: today(), e: 0 };
     const left = Math.max(0, settings().dailyCap - p.day.e);
-    if (left === 0) {
+    if (left === 0 && delta > 0) {
       delta = 0;
-      if (!P.capped) { notes.push("Dagmaximum bereikt. Oefenen mag nog, maar punten tellen pas morgen weer."); P.capped = true; }
+      if (!P.capped) { notes.push("Dagmaximum bereikt. Punten die je vandaag kwijtraakt, kun je wel terugverdienen."); P.capped = true; }
     } else if (delta > left) { delta = left; notes.push("Nu heb je het dagmaximum gehaald! Morgen weer punten."); P.capped = true; }
     if (delta > 0) p.day.e += delta;
   }
   const before = p.points;
   p.points = Math.max(0, p.points + delta);
   const real = p.points - before;
+  // Punten die eraf gaan, mag je dezelfde dag terugverdienen: de dagteller telt netto
+  if (real < 0 && p.day?.d === today()) p.day.e = Math.max(0, p.day.e + real);
   if (real > 0) p.total += real;
   p.teamEarned = Math.max(0, (p.teamEarned || 0) + real);
   p.bestStreak = Math.max(p.bestStreak || 0, P.best);
