@@ -59,9 +59,13 @@ textarea{min-height:110px;resize:vertical}
 .banner{background:var(--gold-bg);color:var(--ink);border-radius:12px;padding:10px 14px;font-size:.9rem;margin-bottom:14px}
 
 /* kid cards on home */
-.kids{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media (max-width:400px){.kids{grid-template-columns:1fr}}
-.kidcard{text-align:left;background:var(--card);border:2px solid var(--line);border-radius:20px;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.kids{display:grid;grid-template-columns:1fr;gap:12px}
+.kidcard{text-align:left;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--kid);border-radius:20px;padding:14px;display:flex;align-items:center;gap:14px;min-height:0}
+.kc-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.kc-body h2{font-size:1.3rem}
+.kc-prize{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.kc-go{font-size:1.8rem;color:var(--muted);line-height:1}
+.kidcard .tag{padding:1px 8px;font-size:.72rem}
 .kidcard:hover{border-color:var(--kid)}
 .avatar{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;font-size:28px;background:color-mix(in srgb,var(--kid) 16%,transparent)}
 .tag{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:700;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--kid) 14%,transparent);color:var(--kid)}
@@ -70,10 +74,9 @@ textarea{min-height:110px;resize:vertical}
 .bar.gold>i{background:var(--gold)}
 
 /* jar hero */
-.hero{display:grid;grid-template-columns:132px 1fr;gap:16px;align-items:center}
-@media (max-width:380px){.hero{grid-template-columns:110px 1fr}}
+.hero{display:grid;grid-template-columns:96px 1fr;gap:14px;align-items:center}
 .jar{width:100%;height:auto}
-.bigpts{font-size:3rem;line-height:1}
+.bigpts{font-size:2.6rem;line-height:1}
 .prize-ready{background:var(--gold-bg);border:2px solid var(--gold);border-radius:var(--r);padding:16px}
 
 /* chips & segmented */
@@ -81,10 +84,10 @@ textarea{min-height:110px;resize:vertical}
 .seg button{flex:1;background:transparent;min-height:38px;padding:6px 8px;font-size:.9rem}
 .seg button[aria-pressed="true"]{background:var(--card);box-shadow:0 1px 3px rgb(0 0 0 / .12);color:var(--kid)}
 .modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-@media (max-width:380px){.modes{grid-template-columns:1fr}}
-.mode{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px;text-align:left;display:flex;flex-direction:column;gap:2px}
+.mode{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px 10px;text-align:left;display:flex;flex-direction:column;gap:2px}
 .mode[aria-pressed="true"]{border-color:var(--kid);background:color-mix(in srgb,var(--kid) 8%,var(--card))}
 .mode b{font-family:var(--font-display);font-size:1.05rem}
+.mode em{font-style:normal;font-size:.72rem;font-weight:700;color:var(--kid);background:color-mix(in srgb,var(--kid) 12%,transparent);border-radius:99px;padding:1px 7px;align-self:flex-start;margin-bottom:4px}
 .mode span{font-size:.8rem;color:var(--muted);font-weight:400}
 .listpick{display:flex;flex-direction:column;gap:8px}
 .listpick label{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;cursor:pointer}
@@ -169,3 +172,13 @@ img{max-width:100%}
 .linkbtn{background:none;color:var(--muted);text-decoration:underline;padding:4px;min-height:0;font-weight:400}
 details summary{cursor:pointer;font-weight:700}
 .scanbtn{display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;text-align:center}
+
+/* lijst-voortgang, vaste startknop, oefenbalk */
+.minibar{display:inline-block;width:42px;height:6px;border-radius:99px;background:var(--soft);overflow:hidden;vertical-align:middle;margin-right:6px}
+.minibar i{display:block;height:100%;background:var(--kid)}
+.avatar-btn .edit{font-size:10px;padding:0 4px}
+.sticky-start{position:sticky;bottom:0;padding:12px 0 calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,var(--bg) 30%);margin-bottom:-12px;z-index:5}
+.ptop{display:flex;align-items:center;gap:10px}
+.ptop .bar{flex:1}
+.pts-chip{background:color-mix(in srgb,var(--kid) 14%,transparent);color:var(--kid);border-radius:99px;padding:2px 10px;min-width:44px;text-align:center}
+.hintrow{display:grid;grid-template-columns:1fr 2fr;gap:10px}

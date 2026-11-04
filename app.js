@@ -214,7 +214,7 @@ function jarSVG(k, fill) {
     <path d="M24 56 v70" stroke="var(--card)" stroke-width="4" stroke-linecap="round" opacity=".7"/>
   </svg>`;
 }
-const brandMark = () => `<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="10" y="4" width="20" height="7" rx="2.5" fill="var(--accent)"/><path d="M8 13h24q3 0 3 3v17q0 4-4 4H9q-4 0-4-4V16q0-3 3-3z" fill="none" stroke="var(--ink)" stroke-width="2.5"/><circle cx="15" cy="29" r="4" fill="var(--nut)"/><circle cx="24" cy="30" r="3.5" fill="var(--nut)"/><circle cx="20" cy="23" r="3.5" fill="var(--nut)"/></svg>`;
+const brandMark = () => `<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="12" y="2.5" width="16" height="5" rx="1.8" fill="var(--accent)"/><path d="M9.5 9h21q3.5 0 3.5 3.5v19.5q0 4-4 4H10q-4 0-4-4V12.5Q6 9 9.5 9z" fill="var(--gold-bg)" stroke="var(--ink)" stroke-width="2.2"/><g font-family="var(--font-display)" font-weight="800" font-size="7.5" text-anchor="middle" fill="var(--card)"><g transform="rotate(4 20 19)"><rect x="15.5" y="14.5" width="9" height="9" rx="2" fill="var(--c2)"/><text x="20" y="21.6">a</text></g><g transform="rotate(-8 14.5 28)"><rect x="10" y="23.5" width="9" height="9" rx="2" fill="var(--c0)"/><text x="14.5" y="30.4">é</text></g><g transform="rotate(7 25.5 28.5)"><rect x="21" y="24" width="9" height="9" rx="2" fill="var(--c1)"/><text x="25.5" y="31">ß</text></g></g></svg>`;
 function topBar(title, back) {
   const right = S.view === "home" && isParent() ? `<button class="btn-ghost btn-sm" data-act="open-parent">Beheer</button>` : `<span style="width:64px"></span>`;
   return `<div class="top">
@@ -278,11 +278,12 @@ function viewHome() {
   const cards = S.kids.map(k => {
     const p = prog(k.id);
     return `<button class="kidcard" data-act="pick-kid" data-id="${k.id}" ${kidStyle(k)}>
-      <div class="row between">${avatarHtml(k)}<span class="tags">${(k.langs || []).map(l => `<span class="tag">${esc(LANGS[l]?.name || l)}</span>`).join("")}</span></div>
-      <h2>${esc(k.name)}</h2>
-      <div class="row between small"><span class="num" style="font-size:1.4rem">${p.points}</span><span class="muted">van ${k.goal}</span></div>
-      <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
-      <span class="small muted">Prijs: ${esc(k.prize || "nog niet gekozen")}</span>
+      ${avatarHtml(k, 56)}
+      <div class="kc-body">
+        <div class="row between"><h2>${esc(k.name)}</h2><span class="small"><span class="num" style="font-size:1.25rem">${p.points}</span><span class="muted"> / ${k.goal}</span></span></div>
+        <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
+        <div class="row between small"><span class="muted kc-prize">🎁 ${esc(k.prize || "nog niet gekozen")}</span><span class="tags">${(k.langs || []).map(l => `<span class="tag">${esc(LANGS[l]?.code || l)}</span>`).join("")}</span></div>
+      </div><span class="kc-go" aria-hidden="true">›</span>
     </button>`;
   }).join("");
   const empty = !S.kids.length ? `<div class="card stack">${isParent()
@@ -311,19 +312,19 @@ function viewKid() {
   const capLeft = settings().dailyCap > 0 ? Math.max(0, settings().dailyCap - (p.day?.d === today() ? p.day.e : 0)) : null;
   const listHtml = lists.length ? lists.map(l => {
     const total = l.words?.length || 0, mastered = (l.words || []).filter(w => p.words[wkey(w, l.lang)]?.m).length;
-    return `<label><input type="checkbox" id="l-${l.id}" data-act="toggle-list" data-id="${l.id}" ${S.sel.lists.includes(l.id) ? "checked" : ""}><span style="min-width:0;overflow-wrap:anywhere">${esc(l.title)}</span><span class="meta">${mastered}/${total} gekend</span></label>`;
+    return `<label><input type="checkbox" id="l-${l.id}" data-act="toggle-list" data-id="${l.id}" ${S.sel.lists.includes(l.id) ? "checked" : ""}><span style="min-width:0;overflow-wrap:anywhere">${esc(l.title)}</span><span class="meta" aria-label="${mastered} van ${total} gekend"><span class="minibar"><i style="width:${pct(mastered, total)}%"></i></span>${mastered}/${total}</span></label>`;
   }).join("") : `<div class="card small muted">Er staan nog geen woordjes voor ${esc(L.name)} klaar. Vraag papa of mama om je woordenlijst toe te voegen.</div>`;
   const dirs = [["nl2vt", `NL → ${L.code}`], ["vt2nl", `${L.code} → NL`], ["mix", "Door elkaar"]];
-  const modes = [["flash", "Flitskaarten", "Om op te warmen · 2 pt"], ["mc", "Kiezen", "4 opties · 5 pt"], ["type", "Typen", "Echt kennen · 10 pt"]];
+  const modes = [["flash", "Flitsen", "opwarmen", 2], ["mc", "Kiezen", "4 opties", 5], ["type", "Typen", "echt kennen", 10]];
   const back = S.kids.length > 1 || isParent() ? "home" : "";
   return `<div ${kidStyle(k)}>` + topBar("", back) + `<div class="stack-lg">
     <div class="hero">
       ${jarSVG(k, k.goal ? p.points / k.goal : 0)}
-      <div class="stack" style="gap:6px">
-        <div class="row"><button class="avatar-btn" data-act="pick-photo" aria-label="Eigen foto kiezen">${avatarHtml(k, 48)}<span class="edit">${S.photoBusy ? "…" : "foto"}</span></button><h2>Hoi ${esc(k.name)}!</h2></div>
-        <div><span class="num bigpts">${p.points}</span> <span class="muted">punten</span></div>
-        <p class="small">${ready ? "Je pot is vol!" : `Nog <b>${remaining}</b> punten tot: <b>${esc(k.prize)}</b>`}</p>
-        ${p.bestStreak ? `<p class="small muted">Langste reeks: ${p.bestStreak} goed op rij</p>` : ""}
+      <div class="stack" style="gap:4px">
+        <div class="row" style="gap:10px"><button class="avatar-btn" data-act="pick-photo" aria-label="Eigen foto kiezen">${avatarHtml(k, 40)}<span class="edit">${S.photoBusy ? "…" : "✎"}</span></button><h2>Hoi ${esc(k.name)}!</h2></div>
+        <div><span class="num bigpts">${p.points}</span> <span class="muted">/ ${k.goal} punten</span></div>
+        <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
+        <p class="small">${ready ? "Je pot is vol!" : `Nog <b>${remaining}</b> tot 🎁 <b>${esc(k.prize)}</b>`}</p>
       </div>
     </div>
     ${ready ? `<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>${isParent() ? "Geef de prijs:" : "Laat papa of mama de pincode invullen, dan krijg je:"} <b>${esc(k.prize)}</b></p><button class="btn-primary" style="background:var(--gold);color:#1a1209" data-act="claim-kid">Prijs claimen</button></div>` : ""}
@@ -331,11 +332,16 @@ function viewKid() {
     ${langs.length > 1 ? `<div class="seg">${langs.map(l => `<button data-act="set-lang" data-v="${l}" aria-pressed="${S.sel.lang === l}">${esc(LANGS[l]?.name || l)}</button>`).join("")}</div>` : ""}
     <section class="stack"><div class="label">Welke woorden?</div><div class="listpick">${listHtml}</div></section>
     <section class="stack"><div class="label">Hoe wil je oefenen?</div>
-      <div class="modes">${modes.map(([m, t, s]) => `<button class="mode" data-act="set-mode" data-v="${m}" aria-pressed="${S.sel.mode === m}"><b>${t}</b><span>${s}</span></button>`).join("")}</div>
+      <div class="modes">${modes.map(([m, t, s, pt]) => `<button class="mode" data-act="set-mode" data-v="${m}" aria-pressed="${S.sel.mode === m}"><em>${pt} pt</em><b>${t}</b><span>${s}</span></button>`).join("")}</div>
       <div class="seg">${dirs.map(([d, t]) => `<button data-act="set-dir" data-v="${d}" aria-pressed="${S.sel.dir === d}">${t}</button>`).join("")}</div>
     </section>
-    <button class="btn-primary btn-block" style="font-size:1.15rem;min-height:56px" data-act="start" ${S.sel.lists.length ? "" : "disabled"}>Start rondje</button>
-    <p class="small muted">Goed = punten erbij. Fout bij Kiezen of Typen = een paar punten eraf, nooit onder nul. 5 goed op rij = dubbele punten. Een woord dat je eerst fout had en nu 3 keer goed hebt = 15 bonuspunten.${capLeft !== null && capLeft > 0 ? ` Vandaag kun je nog ${capLeft} punten verdienen.` : ""}</p>
+    <details class="card small"><summary>Hoe verdien je punten?</summary><ul class="history" style="margin-top:8px">
+      <li>Goed = punten erbij. Fout bij Kiezen of Typen = een paar eraf, nooit onder nul.</li>
+      <li>🔥 5 goed op rij = dubbele punten.</li>
+      <li>Eerst fout en daarna 3× goed = +15 bonus.</li>
+      ${capLeft !== null && capLeft > 0 ? `<li>Vandaag kun je nog ${capLeft} punten verdienen.</li>` : ""}
+      ${p.bestStreak ? `<li>Jouw langste reeks: ${p.bestStreak} goed op rij.</li>` : ""}</ul></details>
+    <div class="sticky-start"><button class="btn-primary btn-block" style="font-size:1.15rem;min-height:56px" data-act="start" ${S.sel.lists.length ? "" : "disabled"}>Start rondje${S.sel.lists.length > 1 ? ` · ${S.sel.lists.length} lijsten` : ""}</button></div>
     ${p.claims?.length ? `<section class="stack"><div class="label">Verdiende prijzen</div><ul class="history small">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></section>` : ""}
     ${!back ? `<div class="footer small muted"><button class="linkbtn" data-act="ask-logout">Afmelden</button></div>` : ""}
   </div></div>`;
@@ -486,15 +492,14 @@ function viewPractice() {
       <form data-form="type" class="stack" autocomplete="off">
         <input id="ans" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Typ in het ${esc(toLang)}" ${P.state === "answered" ? "disabled" : ""} value="${esc(P.fb?.given || "")}">
         ${keys.length && P.state === "ask" ? `<div class="keys">${keys.map(c => `<button type="button" data-act="key" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
-        ${P.state === "ask" ? `<div class="grid2"><button type="button" class="btn-ghost" data-act="hint" ${P.hint ? "disabled" : ""}>${P.hint ? `Hint: ${esc(hintText(ans))}` : "Hint"}</button><button class="btn-primary" type="submit">Check</button></div>` : ""}
+        ${P.state === "ask" ? `<div class="hintrow"><button type="button" class="btn-ghost" data-act="hint" ${P.hint ? "disabled" : ""}>${P.hint ? `Hint: ${esc(hintText(ans))}` : "Hint"}</button><button class="btn-primary" type="submit">Check</button></div>` : ""}
       </form>`;
   }
   const fb = P.fb ? `<div class="fb ${P.fb.kind} pop">${esc(P.fb.msg)} <span class="pts-pop">${P.fb.delta > 0 ? "+" + P.fb.delta : P.fb.delta < 0 ? P.fb.delta : ""}</span>
       ${P.fb.kind !== "ok" ? `<span class="ans">Het juiste antwoord: <b>${esc(ans)}</b></span>` : ""}
       ${P.fb.notes.map(n => `<span class="ans">${esc(n)}</span>`).join("")}</div>` : "";
   return `<div ${kidStyle(k)} class="stack-lg">
-    <div class="top"><button class="btn-ghost btn-sm" data-act="quit">Stoppen</button><span class="num">${esc(L.code)} · ${P.i + 1} / ${P.queue.length}</span><span class="num" style="color:var(--kid)">${P.pts > 0 ? "+" : ""}${P.pts}</span></div>
-    <div class="pbar"><div class="bar"><i style="width:${pct(P.i + (P.state === "answered" ? 1 : 0), P.queue.length)}%"></i></div>${P.streak >= 2 ? `<span class="streak">🔥 ${P.streak}</span>` : ""}</div>
+    <div class="ptop"><button class="btn-ghost btn-sm" data-act="quit" aria-label="Stoppen">✕</button><div class="bar"><i style="width:${pct(P.i + (P.state === "answered" ? 1 : 0), P.queue.length)}%"></i></div><span class="num small">${P.i + 1}/${P.queue.length}</span>${P.streak >= 2 ? `<span class="streak">🔥${P.streak}</span>` : ""}<span class="num pts-chip">${P.pts > 0 ? "+" : ""}${P.pts}</span></div>
     <div class="qcard">
       <div class="label">${P.mode === "flash" ? "Weet je het?" : `Vertaal naar het ${esc(toLang)}`}</div>
       ${body}${fb}
