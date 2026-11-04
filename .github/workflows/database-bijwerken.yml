@@ -1,0 +1,25 @@
+# Werkt de Supabase-database bij als supabase/schema.sql verandert (of met de hand via "Run workflow").
+# Zo hoeft niemand SQL te plakken of een vraag van Supabase goed te keuren.
+# schema.sql kan herhaald gedraaid worden; alles gaat in één keer of helemaal niet (-1).
+# Nodig: geheim SUPABASE_DB_URL (Settings → Secrets and variables → Actions) met de
+# "Session pooler"-verbinding uit Supabase → Connect, inclusief het databasewachtwoord.
+# Mislukt het, dan krijgt Noud een mail van GitHub en blijft de database zoals hij was.
+name: Database bijwerken
+on:
+  push:
+    branches: [main]
+    paths: [supabase/schema.sql]
+  workflow_dispatch:
+concurrency: database
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: schema.sql uitvoeren
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$DB_URL" ]; then echo "::error::Geheim SUPABASE_DB_URL ontbreekt"; exit 1; fi
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -1 -q -f supabase/schema.sql
+          echo "Database bijgewerkt"

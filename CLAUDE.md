@@ -12,7 +12,7 @@
    - Noem in je samenvatting aan Noud wat er in de wizard is veranderd (of waarom dat niet nodig was).
 3. Verhoog het versienummer `?v=` in `index.html` en `sw.js` (en de cache-naam in `sw.js`).
 4. Push naar `main`.
-5. Databasewijzigingen: aanpassen in `supabase/schema.sql` (herhaald te draaien) en zelf doorvoeren via de Supabase-koppeling (Noud keurt goed; dat lukt alleen vanaf de computer, niet vanuit de Claude-app op de telefoon). Lukt dat niet, geef dan de SQL om in Supabase → SQL Editor te plakken.
+5. Databasewijzigingen: aanpassen in `supabase/schema.sql` (herhaald te draaien, in één transactie). Bij een push naar `main` voert de GitHub Action `database-bijwerken.yml` het bestand uit op Supabase (geheim `SUPABASE_DB_URL`); controleer daarna of de run gelukt is. Werkt die Action niet, voer het dan door via de Supabase-koppeling (goedkeuren lukt alleen vanaf de computer) of geef de SQL om in Supabase → SQL Editor te plakken.
 
 ## Beheer en mails
 - `beheer/index.html` (woordjespot.nl/beheer): overzicht van alle gezinnen en ouderaccounts, alleen voor accounts in tabel `app_admins` (functie `admin_overview`). Mailinstellingen via `admin_set_mail`, testmail via `admin_test_mail`.
