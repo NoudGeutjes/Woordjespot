@@ -144,7 +144,7 @@ function viewMain() {
 
     <section class="card stack">
       <div class="sec"><h2>Meldingen per mail</h2>${st.has_key && st.notify_to && st.notify_on ? `<span class="chip ok">Aan</span>` : `<span class="chip plain">Uit</span>`}</div>
-      <p class="small muted">Je krijgt een mail als iemand een ouderaccount aanmaakt, een gezin aanmaakt of als tweede ouder meedoet. Mail gaat via Resend.</p>
+      <p class="small muted">Je krijgt een mail als iemand een ouderaccount of een gezin aanmaakt. Mail gaat via Resend.</p>
       <form class="stack" data-form="mail">
         <label class="field"><span class="label">Stuur meldingen naar</span><input id="m-to" type="email" value="${esc(st.notify_to || "")}" placeholder="jij@voorbeeld.nl"></label>
         <label class="field"><span class="label">Afzender</span><input id="m-from" value="${esc(st.mail_from || "")}"></label>
