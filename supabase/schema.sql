@@ -77,9 +77,26 @@ alter table public.members add column if not exists device_name text;   -- bijv.
 alter table public.members add column if not exists label text;         -- naam die een ouder aan de telefoon geeft
 alter table public.members add column if not exists last_seen timestamptz;
 
+-- pincode raden tegengaan: na 5 foute pogingen 15 minuten geen prijs claimen
+alter table public.family_secrets add column if not exists pin_fails int not null default 0;
+alter table public.family_secrets add column if not exists pin_locked_until timestamptz;
+
+-- wekelijkse reservekopie per gezin (alleen leesbaar voor de beheerder, niet via de app)
+create table if not exists public.backups (
+  id        bigserial primary key,
+  family_id uuid not null references public.families on delete cascade,
+  taken_at  timestamptz not null default now(),
+  data      jsonb not null
+);
+
 create index if not exists kids_family_idx  on public.kids(family_id);
 create index if not exists lists_family_idx on public.lists(family_id);
 create index if not exists members_family_idx on public.members(family_id);
+create index if not exists lists_kid_idx on public.lists(kid_id);
+create index if not exists members_kid_idx on public.members(kid_id);
+create index if not exists kid_codes_family_idx on public.kid_codes(family_id);
+create index if not exists progress_family_idx on public.progress(family_id);
+create index if not exists backups_family_idx on public.backups(family_id, taken_at);
 
 -- ---------- hulpfuncties ----------
 create or replace function public.my_family() returns uuid
@@ -149,6 +166,8 @@ alter table public.kids           enable row level security;
 alter table public.lists          enable row level security;
 alter table public.progress       enable row level security;
 alter table public.kid_codes      enable row level security;  -- geen policies: alleen via functies
+alter table public.backups        enable row level security;  -- geen policies: niet via de app
+revoke all on public.family_secrets, public.kid_codes, public.backups from anon, authenticated;
 
 -- codes in families zijn niet rechtstreeks leesbaar (anders kan een kind de gezinscode
 -- of oudercode opzoeken); ouders halen ze op via family_codes()
@@ -164,20 +183,32 @@ create policy fam_update on public.families for update using (id = public.my_fam
 drop policy if exists mem_read   on public.members;
 drop policy if exists mem_delete on public.members;
 create policy mem_read   on public.members for select using (family_id = public.my_family());
-create policy mem_delete on public.members for delete using (family_id = public.my_family() and (public.is_parent() or user_id = auth.uid()));
+create policy mem_delete on public.members for delete using (family_id = public.my_family() and (public.is_parent() or user_id = (select auth.uid())));
 
-drop policy if exists kids_read  on public.kids;
-drop policy if exists kids_write on public.kids;
-create policy kids_read  on public.kids for select using (family_id = public.my_family());
-create policy kids_write on public.kids for all using (family_id = public.my_family() and public.is_parent())
+-- lezen mag het hele gezin; schrijven alleen ouders (aparte policies per actie, sneller dan één "for all")
+drop policy if exists kids_read   on public.kids;
+drop policy if exists kids_write  on public.kids;
+drop policy if exists kids_insert on public.kids;
+drop policy if exists kids_update on public.kids;
+drop policy if exists kids_delete on public.kids;
+create policy kids_read   on public.kids for select using (family_id = public.my_family());
+create policy kids_insert on public.kids for insert with check (family_id = public.my_family() and public.is_parent());
+create policy kids_update on public.kids for update using (family_id = public.my_family() and public.is_parent())
   with check (family_id = public.my_family() and public.is_parent());
+create policy kids_delete on public.kids for delete using (family_id = public.my_family() and public.is_parent());
 
-drop policy if exists lists_read  on public.lists;
-drop policy if exists lists_write on public.lists;
-create policy lists_read  on public.lists for select using (family_id = public.my_family());
-create policy lists_write on public.lists for all using (family_id = public.my_family() and public.is_parent())
+drop policy if exists lists_read   on public.lists;
+drop policy if exists lists_write  on public.lists;
+drop policy if exists lists_insert on public.lists;
+drop policy if exists lists_update on public.lists;
+drop policy if exists lists_delete on public.lists;
+create policy lists_read   on public.lists for select using (family_id = public.my_family());
+create policy lists_insert on public.lists for insert with check (family_id = public.my_family() and public.is_parent()
+  and (kid_id is null or exists (select 1 from public.kids k where k.id = kid_id and k.family_id = public.my_family())));
+create policy lists_update on public.lists for update using (family_id = public.my_family() and public.is_parent())
   with check (family_id = public.my_family() and public.is_parent()
               and (kid_id is null or exists (select 1 from public.kids k where k.id = kid_id and k.family_id = public.my_family())));
+create policy lists_delete on public.lists for delete using (family_id = public.my_family() and public.is_parent());
 
 drop policy if exists prog_read on public.progress;
 create policy prog_read on public.progress for select using (family_id = public.my_family());
@@ -230,29 +261,89 @@ begin
   return r;
 end $$;
 
--- Punten opslaan na het oefenen
-create or replace function public.save_progress(p_kid uuid, p_data jsonb, p_rev int) returns jsonb
+-- Punten opslaan na het oefenen (sinds versie 15).
+-- De telefoon stuurt alleen wat er sinds de vorige keer bij of af is gegaan (p_delta, over p_n antwoorden)
+-- en de woorden die veranderd zijn. De server telt op, zodat twee toestellen elkaars punten niet
+-- overschrijven, en de server bewaakt het dagmaximum (datum volgens Nederlandse tijd).
+create or replace function public.save_answers(p_kid uuid, p_delta int, p_n int, p_words jsonb, p_best int) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare fid uuid := public.my_family(); cur public.progress;
+declare
+  fid uuid := public.my_family(); cur public.progress; d jsonb;
+  dag text := to_char(now() at time zone 'Europe/Amsterdam', 'YYYY-MM-DD');
+  cap int; pts int; e int; delta int; real int; n int;
 begin
   if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then
     raise exception 'Onbekend kind';
   end if;
   if public.my_kid() is not null and public.my_kid() <> p_kid then raise exception 'Je kunt alleen voor jezelf oefenen'; end if;
-  if jsonb_typeof(p_data) <> 'object' or length(p_data::text) > 200000 then raise exception 'Ongeldige gegevens'; end if;
-  select * into cur from public.progress where kid_id = p_kid for update;
-  if found and cur.admin_rev > coalesce(p_rev, 0) then
-    return jsonb_build_object('ok', false, 'data', cur.data, 'rev', cur.admin_rev);
+  if p_words is not null and (jsonb_typeof(p_words) <> 'object' or length(p_words::text) > 50000) then
+    raise exception 'Ongeldige gegevens';
   end if;
-  p_data := jsonb_set(p_data, '{points}', to_jsonb(greatest(0, coalesce((p_data->>'points')::int, 0))));
-  p_data := jsonb_set(p_data, '{claims}', coalesce(cur.data->'claims', '[]'::jsonb));  -- prijzen alleen via claim_prize
-  insert into public.progress(kid_id, family_id, data, admin_rev, updated_at)
-    values (p_kid, fid, p_data, coalesce(cur.admin_rev, 0), now())
-    on conflict (kid_id) do update set data = excluded.data, updated_at = now();
-  return jsonb_build_object('ok', true, 'rev', coalesce(cur.admin_rev, 0));
+  -- per antwoord hooguit 35 punten erbij (Typen 10, dubbel 20, +15 bonus) en 2 eraf
+  n := least(greatest(coalesce(p_n, 1), 1), 50);
+  delta := greatest(least(coalesce(p_delta, 0), 35 * n), -2 * n);
+
+  insert into public.progress(kid_id, family_id, data) values (p_kid, fid, '{}') on conflict (kid_id) do nothing;
+  select * into cur from public.progress where kid_id = p_kid for update;
+  d := coalesce(cur.data, '{}'::jsonb);
+  select coalesce((settings->>'dailyCap')::int, 150) into cap from public.families where id = fid;
+  pts := greatest(0, coalesce((d->>'points')::int, 0));
+  e := case when d#>>'{day,d}' = dag then greatest(0, coalesce((d#>>'{day,e}')::int, 0)) else 0 end;
+
+  if delta > 0 and cap > 0 then delta := least(delta, greatest(0, cap - e)); end if;
+  real := greatest(-pts, delta);
+  -- netto dagteller: punten die eraf gaan, mag je dezelfde dag terugverdienen
+  e := greatest(0, e + real);
+
+  d := d || jsonb_build_object(
+    'points',     pts + real,
+    'total',      coalesce((d->>'total')::int, 0) + greatest(real, 0),
+    'teamEarned', greatest(0, coalesce((d->>'teamEarned')::int, 0) + real),
+    'bestStreak', greatest(coalesce((d->>'bestStreak')::int, 0), least(coalesce(p_best, 0), 1000)),
+    'day',        jsonb_build_object('d', dag, 'e', e),
+    'words',      coalesce(d->'words', '{}'::jsonb) || coalesce(p_words, '{}'::jsonb));
+  if length(d::text) > 300000 then raise exception 'Te veel gegevens opgeslagen'; end if;
+
+  update public.progress set data = d, updated_at = now() where kid_id = p_kid;
+  return jsonb_build_object('points', d->'points', 'total', d->'total', 'teamEarned', d->'teamEarned',
+    'bestStreak', d->'bestStreak', 'day', d->'day', 'rev', cur.admin_rev, 'added', real);
 end $$;
 
--- Ouder zet punten/voortgang van een kind (aanpassen, op 0, overzetten)
+-- Oude manier van opslaan (app tot en met versie 14): wordt omgezet naar save_answers,
+-- zodat ook een telefoon die nog niet bijgewerkt is niet meer punten kan opslaan dan mag.
+create or replace function public.save_progress(p_kid uuid, p_data jsonb, p_rev int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare old int; r jsonb;
+begin
+  if jsonb_typeof(p_data) <> 'object' then raise exception 'Ongeldige gegevens'; end if;
+  select coalesce((data->>'points')::int, 0) into old from public.progress where kid_id = p_kid;
+  r := public.save_answers(p_kid, coalesce((p_data->>'points')::int, 0) - coalesce(old, 0), 1,
+         case when jsonb_typeof(p_data->'words') = 'object' and length((p_data->'words')::text) <= 50000 then p_data->'words' end,
+         coalesce((p_data->>'bestStreak')::int, 0));
+  return jsonb_build_object('ok', true, 'rev', r->'rev');
+end $$;
+
+-- Ouder past punten aan: erbij/eraf ('add') of op een getal zetten ('set'; op 0 zet ook de dagteller op 0).
+-- Dit telt niet mee voor de samen-pot; alleen geoefende punten gaan in de samen-pot.
+create or replace function public.parent_points(p_kid uuid, p_mode text, p_value int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family(); d jsonb; pts int; rev int;
+begin
+  if not public.is_parent() or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then
+    raise exception 'Alleen voor ouders';
+  end if;
+  if p_mode not in ('add', 'set') then raise exception 'Onbekende actie'; end if;
+  insert into public.progress(kid_id, family_id, data) values (p_kid, fid, '{}') on conflict (kid_id) do nothing;
+  select data into d from public.progress where kid_id = p_kid for update;
+  pts := greatest(0, least(1000000, case when p_mode = 'add' then coalesce((d->>'points')::int, 0) + coalesce(p_value, 0) else coalesce(p_value, 0) end));
+  d := jsonb_set(d, '{points}', to_jsonb(pts));
+  if p_mode = 'set' and pts = 0 then d := jsonb_set(d, '{day}', '{"d":"","e":0}'::jsonb); end if;
+  update public.progress set data = d, admin_rev = admin_rev + 1, updated_at = now() where kid_id = p_kid
+    returning admin_rev into rev;
+  return jsonb_build_object('data', d, 'rev', rev);
+end $$;
+
+-- Ouder zet de hele voortgang van een kind (wordt door de app niet meer gebruikt, blijft voor noodgevallen)
 create or replace function public.parent_set_progress(p_kid uuid, p_data jsonb) returns int
 language plpgsql security definer set search_path = public as $$
 declare fid uuid := public.my_family(); newrev int;
@@ -273,15 +364,46 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke execute on function public.pin_ok(uuid, text) from public, anon, authenticated;
 
+-- Pincode proberen met blokkade: 'ok', 'bad' of 'locked'. Geeft een antwoord in plaats van een fout,
+-- zodat de teller van foute pogingen bewaard blijft (een fout zou alles terugdraaien).
+create or replace function public.pin_try(fid uuid, p_pin text) returns text
+language plpgsql security definer set search_path = public as $$
+declare s public.family_secrets;
+begin
+  select * into s from public.family_secrets where family_id = fid for update;
+  if not found then return 'bad'; end if;
+  if s.pin_locked_until is not null and s.pin_locked_until > now() then return 'locked'; end if;
+  if s.pin_hash = extensions.crypt(coalesce(p_pin, ''), s.pin_hash) then
+    update public.family_secrets set pin_fails = 0, pin_locked_until = null where family_id = fid;
+    return 'ok';
+  end if;
+  if s.pin_fails + 1 >= 5 then
+    update public.family_secrets set pin_fails = 0, pin_locked_until = now() + interval '15 minutes' where family_id = fid;
+    return 'locked';
+  end if;
+  update public.family_secrets set pin_fails = s.pin_fails + 1 where family_id = fid;
+  return 'bad';
+end $$;
+revoke execute on function public.pin_try(uuid, text) from public, anon, authenticated;
+
+create or replace function public.pin_error(r text) returns jsonb
+language sql immutable set search_path = public as $$
+  select jsonb_build_object('error', case when r = 'locked'
+    then 'Te vaak een foute pincode. Over 15 minuten kun je het opnieuw proberen.' else 'PIN' end)
+$$;
+
 -- Prijs geven: een ouder mag altijd, op de telefoon van een kind is de pincode nodig
 create or replace function public.claim_prize(p_kid uuid, p_pin text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare fid uuid := public.my_family(); k public.kids; cur public.progress; pts int;
+declare fid uuid := public.my_family(); k public.kids; cur public.progress; pts int; r text;
 begin
   select * into k from public.kids where id = p_kid and family_id = fid;
   if not found then raise exception 'Onbekend kind'; end if;
   if public.my_kid() is not null and public.my_kid() <> p_kid then raise exception 'Je kunt alleen je eigen prijs claimen'; end if;
-  if not public.is_parent() and not public.pin_ok(fid, p_pin) then raise exception 'PIN'; end if;
+  if not public.is_parent() then
+    r := public.pin_try(fid, p_pin);
+    if r <> 'ok' then return public.pin_error(r); end if;
+  end if;
   select * into cur from public.progress where kid_id = p_kid for update;
   pts := coalesce((cur.data->>'points')::int, 0);
   if pts < k.goal then raise exception 'Nog niet genoeg punten'; end if;
@@ -295,10 +417,13 @@ end $$;
 
 create or replace function public.claim_team(p_pin text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare fid uuid := public.my_family(); s jsonb; earned int; spent int; goal int;
+declare fid uuid := public.my_family(); s jsonb; earned int; spent int; goal int; r text;
 begin
   if fid is null then raise exception 'Geen gezin'; end if;
-  if not public.is_parent() and not public.pin_ok(fid, p_pin) then raise exception 'PIN'; end if;
+  if not public.is_parent() then
+    r := public.pin_try(fid, p_pin);
+    if r <> 'ok' then return public.pin_error(r); end if;
+  end if;
   select settings into s from public.families where id = fid for update;
   select coalesce(sum(coalesce((p.data->>'teamEarned')::int, 0)), 0) into earned
     from public.progress p join public.kids k on k.id = p.kid_id where k.family_id = fid;
@@ -324,7 +449,8 @@ language plpgsql security definer set search_path = public as $$
 begin
   if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
   if p_pin !~ '^\d{4,8}$' then raise exception 'Pincode moet 4 tot 8 cijfers zijn'; end if;
-  update public.family_secrets set pin_hash = extensions.crypt(p_pin, extensions.gen_salt('bf')) where family_id = public.my_family();
+  update public.family_secrets set pin_hash = extensions.crypt(p_pin, extensions.gen_salt('bf')), pin_fails = 0, pin_locked_until = null
+    where family_id = public.my_family();
 end $$;
 
 -- Kind kiest zelf een foto als plaatje
@@ -452,11 +578,52 @@ begin
   delete from public.members where user_id = p_user and family_id = public.my_family() and role in ('device','kid');
 end $$;
 
+-- ---------- reservekopie ----------
+-- Elke week een kopie per gezin van de lijsten, kinderen en punten; de laatste 8 blijven bewaard.
+-- Terugzetten gaat met de hand (vraag Claude), niet via de app.
+create or replace function public.make_backups() returns int
+language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  insert into public.backups(family_id, data)
+  select f.id, jsonb_build_object(
+    'family',   jsonb_build_object('name', f.name, 'settings', f.settings),
+    'kids',     coalesce((select jsonb_agg(to_jsonb(k) - 'photo') from public.kids k where k.family_id = f.id), '[]'::jsonb),
+    'lists',    coalesce((select jsonb_agg(to_jsonb(l)) from public.lists l where l.family_id = f.id), '[]'::jsonb),
+    'progress', coalesce((select jsonb_agg(to_jsonb(p)) from public.progress p where p.family_id = f.id), '[]'::jsonb))
+  from public.families f;
+  get diagnostics n = row_count;
+  delete from public.backups b where b.id in (
+    select id from (select id, row_number() over (partition by family_id order by taken_at desc) rn from public.backups) x where x.rn > 8);
+  return n;
+end $$;
+
+-- Klein "ben je er nog?"-signaal: een wekelijkse controle van buitenaf houdt het gratis project wakker
+create or replace function public.ping() returns text
+language sql stable set search_path = public as $$ select 'ok'::text $$;
+
+create extension if not exists pg_cron;
+do $$ begin
+  perform cron.unschedule(jobid) from cron.job where jobname = 'woordjespot-backup';
+  perform cron.schedule('woordjespot-backup', '17 3 * * 0', 'select public.make_backups()');  -- zondagnacht
+end $$;
+
+-- ---------- rechten ----------
+-- Alle functies eerst dicht voor iedereen, daarna alleen open wat de app nodig heeft.
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure as sig from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname = 'public' and p.prokind = 'f' loop
+    execute format('revoke execute on function %s from public, anon', f.sig);
+  end loop;
+end $$;
 grant execute on function public.create_family(text, text), public.join_family(text), public.save_progress(uuid, jsonb, int),
+  public.save_answers(uuid, int, int, jsonb, int), public.parent_points(uuid, text, int),
   public.parent_set_progress(uuid, jsonb), public.claim_prize(uuid, text), public.claim_team(text), public.reset_team(),
   public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.set_join_code(text), public.my_family(), public.is_parent(),
   public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code(),
-  public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid)
+  public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid),
+  public.pin_error(text), public.ping()
   to authenticated;
-revoke execute on function public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid) from public, anon;
-revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger() from public, anon, authenticated;
+grant execute on function public.ping() to anon;
+revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger(),
+  public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups() from public, anon, authenticated;

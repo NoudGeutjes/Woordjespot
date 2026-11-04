@@ -165,8 +165,9 @@ async function loadAll() {
   for (const row of p.data || []) {
     if (S.view === "practice" && row.kid_id === S.kidId) continue;
     if (saving[row.kid_id]) continue;
-    S.progress[row.kid_id] = { data: Object.assign(emptyProgress(), row.data || {}), rev: row.admin_rev || 0 };
+    S.progress[row.kid_id] = { data: withPending(row.kid_id, Object.assign(emptyProgress(), row.data || {})), rev: row.admin_rev || 0 };
   }
+  flushPending();
 }
 const liveViews = new Set(["home", "kid"]);
 async function refresh() {
@@ -202,8 +203,29 @@ async function route() {
   } catch (e) { S.view = "error"; S.err = errMsg(e); render(); }
 }
 
-/* ---------- punten opslaan ---------- */
+/* ---------- punten opslaan ----------
+   De telefoon stuurt alleen wat er bij of af is gegaan (save_answers); de server telt op en bewaakt
+   het dagmaximum. Zo overschrijven twee toestellen van hetzelfde kind elkaars punten niet.
+   Wat nog niet verstuurd is, staat in `pend` (ook in localStorage, voor als de app dichtgaat). */
 const saving = {}, again = {};
+const pend = lsGet("wp-pend") || {};   // kid -> { delta, n, dayE, words: {key: state} }
+const savePend = () => lsSet("wp-pend", pend);
+function addPending(kid, delta, dayE, key, st) {
+  const q = (pend[kid] ||= { delta: 0, n: 0, dayE: 0, words: {} });
+  q.delta += delta; q.n++; q.dayE += dayE;
+  if (key) q.words[key] = clone(st);
+  savePend();
+}
+// voortgang van de server plus wat deze telefoon nog moet versturen
+function withPending(kid, data) {
+  const q = pend[kid]; if (!q?.n) return data;
+  data.points = Math.max(0, (data.points || 0) + q.delta);
+  data.total = (data.total || 0) + Math.max(0, q.delta);
+  data.teamEarned = Math.max(0, (data.teamEarned || 0) + q.delta);
+  if (data.day?.d === today()) data.day = { d: data.day.d, e: Math.max(0, (data.day.e || 0) + q.dayE) };
+  data.words = Object.assign({}, data.words || {}, q.words);
+  return data;
+}
 function saveProgress(kid) {
   if (saving[kid]) { again[kid] = true; return; }
   saving[kid] = true;
@@ -211,26 +233,37 @@ function saveProgress(kid) {
     let tries = 0;
     do {
       again[kid] = false;
+      const q = pend[kid];
+      if (!q?.n) break;
+      delete pend[kid]; savePend();
       try {
-        const P = S.progress[kid];
-        const { data, error } = await sb.rpc("save_progress", { p_kid: kid, p_data: P.data, p_rev: P.rev });
+        const { data, error } = await sb.rpc("save_answers", { p_kid: kid, p_delta: q.delta, p_n: q.n, p_words: q.words, p_best: prog(kid).bestStreak || 0 });
         if (error) throw error;
-        if (data && data.ok === false) {
-          S.progress[kid] = { data: Object.assign(emptyProgress(), data.data || {}), rev: data.rev || 0 };
+        const P = S.progress[kid] ||= { data: emptyProgress(), rev: 0 };
+        Object.assign(P.data, { points: data.points, total: data.total, teamEarned: data.teamEarned, bestStreak: data.bestStreak, day: data.day });
+        withPending(kid, P.data);   // antwoorden die intussen gegeven zijn
+        if ((data.rev || 0) > P.rev) {
+          P.rev = data.rev || 0;
           toast("Je punten zijn net bijgewerkt door papa of mama");
-          if (S.view !== "practice") render();
         }
+        if (S.view !== "practice") render();
         tries = 0;
       } catch (e) {
+        if (/Onbekend kind|alleen voor jezelf/.test(String(e?.message || ""))) { tries = 0; continue; }  // kind bestaat niet meer: weggooien
+        // terugzetten, met de nieuwere antwoorden voorrang
+        const n = pend[kid];
+        pend[kid] = n ? { delta: q.delta + n.delta, n: q.n + n.n, dayE: q.dayE + n.dayE, words: Object.assign(q.words, n.words) } : q;
+        savePend();
         tries++;
         if (tries <= 3) { again[kid] = true; await sleep(1500 * tries); }
-        else toast("Opslaan lukte niet. Check je internet.");
+        else toast("Opslaan lukte niet. Je punten worden verstuurd zodra er weer internet is.");
       }
-    } while (again[kid]);
+    } while (again[kid] || pend[kid]?.n && tries === 0);
     saving[kid] = false;
   })();
 }
-async function waitSaved(kid) { for (let i = 0; i < 60 && saving[kid]; i++) await sleep(250); }
+function flushPending() { for (const kid of Object.keys(pend)) if (pend[kid]?.n && !saving[kid]) saveProgress(kid); }
+async function waitSaved(kid) { for (let i = 0; i < 60 && (saving[kid] || pend[kid]?.n); i++) await sleep(250); }
 
 async function busy(fn, okMsg) {
   S.busy = true; render();
@@ -407,6 +440,7 @@ function viewKid() {
       <li>Goed = punten erbij. Fout bij Kiezen of Typen = een paar eraf, nooit onder nul.</li>
       <li>🔥 5 goed op rij = dubbele punten.</li>
       <li>Eerst fout en daarna 3× goed = +15 bonus.</li>
+      <li>De bonussen en "gekend" tellen bij Kiezen en Typen. Bij Flitsen kijk je jezelf na, daarom telt dat niet mee.</li>
       ${capLeft !== null && capLeft > 0 ? `<li>Vandaag kun je nog ${capLeft} punten verdienen.</li>` : ""}
       ${p.bestStreak ? `<li>Jouw langste reeks: ${p.bestStreak} goed op rij.</li>` : ""}</ul></details>
     <div class="sticky-start"><button class="btn-primary btn-block" style="font-size:1.15rem;min-height:56px" data-act="start" ${S.sel.lists.length ? "" : "disabled"}>Start rondje${S.sel.lists.length > 1 ? ` · ${S.sel.lists.length} lijsten` : ""}</button></div>
@@ -442,7 +476,7 @@ function buildQueue(kid) {
   const p = prog(kid), lang = S.sel.lang, words = [];
   for (const id of S.sel.lists) for (const w of (S.lists[id]?.words || [])) if (w.nl && w.vt) words.push(w);
   const uniq = [...new Map(words.map(w => [norm(w.vt) + "|" + norm(w.nl), w])).values()];
-  const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: st.m ? 1 : 3 + (st.w || 0) * 2 }; });
+  const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: st.m ? 1 : 3 + (st.w || 0) * 2 + Math.min(4, st.fl || 0) }; });
   const n = Math.min(10, pool.length), out = [];
   while (out.length < n && pool.length) {
     const sum = pool.reduce((s, x) => s + x.weight, 0); let r = Math.random() * sum, i = 0;
@@ -482,9 +516,14 @@ function award(result) {
   const P = S.practice, kid = S.kidId, p = prog(kid), { q } = cur();
   const key = wkey(q.w, P.lang), st = (p.words[key] ||= { s: 0, c: 0, w: 0 });
   const ok = result !== "bad";
+  // Flitsen kijkt het kind zelf na: telt niet mee voor de reeks, de bonussen of "gekend"
+  const flash = P.mode === "flash";
   let delta = ok ? (result === "near" ? BASE[P.mode].near : BASE[P.mode].good) : BASE[P.mode].bad;
   const notes = [];
-  if (ok) {
+  if (flash) {
+    if (ok) { P.good++; if (st.m) delta = Math.ceil(delta / 2); st.fl = Math.max(0, (st.fl || 0) - 1); }
+    else { P.bad++; st.fl = (st.fl || 0) + 1; }   // vaker terug in de rondjes
+  } else if (ok) {
     P.streak++; P.best = Math.max(P.best, P.streak); P.good++;
     if (st.m && delta > 0) delta = Math.ceil(delta / 2);
     if (P.streak >= 5 && delta > 0) { delta *= 2; notes.push(`🔥 ${P.streak} op rij: dubbele punten`); }
@@ -494,9 +533,10 @@ function award(result) {
       if (st.w > 0 && !st.b) { st.b = true; delta += 15; notes.push("Comeback-bonus +15: dit woord ken je nu!"); }
       else notes.push("Dit woord ken je nu!");
     }
-  } else { P.streak = 0; P.bad++; st.s = 0; st.w++; if (st.m && P.mode !== "flash") st.m = false; }
+  } else { P.streak = 0; P.bad++; st.s = 0; st.w++; st.m = false; }
+  if (p.day?.d !== today()) p.day = { d: today(), e: 0 };
+  const dayBefore = p.day.e;
   if (settings().dailyCap > 0) {
-    if (p.day?.d !== today()) p.day = { d: today(), e: 0 };
     const left = Math.max(0, settings().dailyCap - p.day.e);
     if (left === 0 && delta > 0) {
       delta = 0;
@@ -507,12 +547,14 @@ function award(result) {
   const before = p.points;
   p.points = Math.max(0, p.points + delta);
   const real = p.points - before;
-  // Punten die eraf gaan, mag je dezelfde dag terugverdienen: de dagteller telt netto
-  if (real < 0 && p.day?.d === today()) p.day.e = Math.max(0, p.day.e + real);
+  // Punten die eraf gaan, mag je dezelfde dag terugverdienen: de dagteller telt netto (net als op de server)
+  if (settings().dailyCap <= 0 && real > 0) p.day.e += real;
+  if (real < 0) p.day.e = Math.max(0, p.day.e + real);
   if (real > 0) p.total += real;
   p.teamEarned = Math.max(0, (p.teamEarned || 0) + real);
   p.bestStreak = Math.max(p.bestStreak || 0, P.best);
   P.pts += real;
+  addPending(kid, real, p.day.e - dayBefore, key, st);
   saveProgress(kid);
   return { delta: real, notes };
 }
@@ -638,8 +680,8 @@ function viewParent() {
   const tabs = [["kids", "Kinderen"], ["lists", "Woordenlijsten"], ["settings", "Instellingen"]];
   let body = "";
   if (S.parentTab === "kids") {
-    body = S.kids.map(k => {
-      const p = prog(k.id);
+    body = S.kids.map(k0 => {
+      const k = kidEdit(k0), p = prog(k.id);
       return `<div class="card stack" ${kidStyle(k)}>
         <div class="row between"><div class="row">${avatarHtml(k, 40)}<h3>${esc(k.name)}</h3></div><span class="num">${p.points} pt</span></div>
         <div class="grid2">
@@ -656,8 +698,10 @@ function viewParent() {
           <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="10" ${dis}>+10</button>
           <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="50" ${dis}>+50</button>
           <button class="btn-sm btn-danger" data-act="adj-reset" data-id="${k.id}" ${dis}>Op 0</button></div>
+        <p class="small muted" style="margin-top:-6px">Punten bijgeven of afhalen telt niet mee voor de samen-pot.</p>
         ${kidCodeHtml(k, dis)}
         ${p.claims?.length ? `<div class="small"><span class="label">Gekregen prijzen</span><ul class="history">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></div>` : ""}
+        ${kidDirty(k0) ? `<p class="small"><b>Nog niet opgeslagen.</b> Tik op Opslaan om de wijzigingen te bewaren.</p>` : ""}
         <div class="grid2"><button class="btn-danger" data-act="del-kid" data-id="${k.id}" ${dis}>${S.confirmDel === k.id ? "Echt verwijderen?" : "Verwijderen"}</button><button class="btn-primary" data-act="save-kid" data-id="${k.id}" ${dis}>Opslaan</button></div>
       </div>`;
     }).join("") + `<button class="btn-block" data-act="add-kid" ${dis}>+ Kind toevoegen</button>`;
@@ -701,7 +745,7 @@ function viewParent() {
         <div class="row between"><p class="small muted">Nu in de pot: ${teamPot()} punten.</p><button class="btn-sm btn-danger" data-act="reset-team" ${dis}>${S.confirmTeam ? "Echt op 0?" : "Samen-pot op 0"}</button></div>
         <button class="btn-primary" style="--kid:var(--accent)" data-act="save-settings" ${dis}>Opslaan</button></div>
       <div class="card stack"><h3>Pincode voor prijzen</h3>
-        <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt.</p>
+        <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt. Na 5 foute pogingen kan er 15 minuten geen prijs geclaimd worden.</p>
         <div class="grid2"><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="Nieuwe code (4-8 cijfers)" aria-label="Nieuwe pincode"><button data-act="save-pin" ${dis}>Wijzig code</button></div></div>
       ${devicesHtml(dis)}
       <div class="footer"><button class="linkbtn" data-act="ask-logout">Uitloggen</button></div>`;
@@ -775,9 +819,9 @@ function tourSteps(track) {
   if (track === "kid") return [
     { t: `Welkom${k.id !== "demo" ? ", " + k.name : ""}!`, d: `Met Woordjespot oefen je je woordjes en spaar je punten. Elke punt valt als pepernoot in jouw spaarpot. Is de pot vol, dan krijg je je prijs.`,
       v: demo(`<div class="hero">${jarSVG(k, .62)}<div class="stack" style="gap:6px"><div><span class="num bigpts">310</span> <span class="muted">/ ${k.goal || 500} punten</span></div><div class="bar"><i style="width:62%"></i></div><p class="small">Nog <b>${Math.max(0, (k.goal || 500) - 310)}</b> tot 🎁 <b>${esc(k.prize || "je prijs")}</b></p></div></div>`, k) },
-    { t: "1. Kies je woorden", d: `Vink aan welke lijsten je wilt oefenen; je mag er ook meer tegelijk kiezen. Het balkje erachter laat zien hoeveel woorden je al <b>kent</b>: een woord ken je als je het 3× achter elkaar goed hebt.`,
+    { t: "1. Kies je woorden", d: `Vink aan welke lijsten je wilt oefenen; je mag er ook meer tegelijk kiezen. Het balkje erachter laat zien hoeveel woorden je al <b>kent</b>: een woord ken je als je het 3× achter elkaar goed hebt bij Kiezen of Typen.`,
       v: demo(`<div class="listpick"><label class="tour-hl"><input type="checkbox" checked tabindex="-1"><span>${esc(L.name)} H2 woordenlijst A</span><span class="meta"><span class="minibar"><i style="width:70%"></i></span>14/20</span></label><label><input type="checkbox" tabindex="-1"><span>${esc(L.name)} H1 woordenlijst B</span><span class="meta"><span class="minibar"><i style="width:100%"></i></span>18/18</span></label></div>`, k) },
-    { t: "2. Kies hoe je oefent", d: `<b>Flitsen</b> (2 pt): je ziet het woord, bedenkt het antwoord en draait de kaart om. Eerlijk zeggen of je het wist!<br><b>Kiezen</b> (5 pt): kies uit 4 antwoorden. Fout kost 1 punt.<br><b>Typen</b> (10 pt): typ het woord zelf. Bijna goed geeft 6, fout kost 2. Je punten gaan nooit onder nul.`,
+    { t: "2. Kies hoe je oefent", d: `<b>Flitsen</b> (2 pt): je ziet het woord, bedenkt het antwoord en draait de kaart om. Eerlijk zeggen of je het wist! Flitsen is om op te warmen: het telt niet mee voor bonussen en gekende woorden.<br><b>Kiezen</b> (5 pt): kies uit 4 antwoorden. Fout kost 1 punt.<br><b>Typen</b> (10 pt): typ het woord zelf. Bijna goed geeft 6, fout kost 2. Je punten gaan nooit onder nul.`,
       v: demo(`<div class="modes"><div class="mode"><em>2 pt</em><b>Flitsen</b><span>opwarmen</span></div><div class="mode"><em>5 pt</em><b>Kiezen</b><span>4 opties</span></div><div class="mode tour-hl" aria-pressed="true"><em>10 pt</em><b>Typen</b><span>echt kennen</span></div></div>`, k) },
     { t: "3. Kies de richting", d: `Vertaal je van het Nederlands naar het ${esc(L.name)}, andersom, of door elkaar? Voor een toets is <b>NL → ${esc(L.code)}</b> met Typen het beste: dat is het moeilijkst en levert de meeste punten op.`,
       v: demo(`<div class="seg"><button tabindex="-1" class="tour-hl" aria-pressed="true">NL → ${esc(L.code)}</button><button tabindex="-1">${esc(L.code)} → NL</button><button tabindex="-1">Door elkaar</button></div>`, k) },
@@ -785,7 +829,7 @@ function tourSteps(track) {
       v: demo(`<div class="ptop"><span class="btn-ghost btn-sm" style="padding:4px 10px">✕</span><div class="bar"><i style="width:40%"></i></div><span class="num small">4/10</span><span class="streak">🔥3</span><span class="num pts-chip">+25</span></div><div class="qcard" style="margin-top:10px"><div class="label">Vertaal naar het ${esc(L.name)}</div><div class="qword" style="font-size:1.6rem">${esc(ex[0])}</div><div class="choices"><div class="choice ok">${esc(ex[1])}</div><div class="choice">${esc(ex[2])}</div><div class="choice">${esc(ex[3])}</div></div></div>`, k) },
     { t: "5. Typen: zo wordt er nagekeken", d: `<b>Hoofdletters</b> maken niet uit. Vergeet je een <b>accent</b> of het <b>lidwoord</b>? Dan is het "bijna goed". Wat <b>tussen haakjes</b> staat hoef je niet te typen. Staan er meer betekenissen, dan is er één genoeg. Met de knopjes typ je letters als é, ç of ß, en de <b>Hint</b> geeft de eerste letters (dan telt een goed antwoord als bijna goed).`,
       v: demo(`<div class="qcard"><div class="qword" style="font-size:1.6rem">het meisje</div><div class="tour-input">${esc(ty[0])}<span class="caret"></span></div><div class="fb near">Bijna! Vergeet het lidwoord niet. <span class="pts-pop">+6</span><span class="ans">Het juiste antwoord: <b>${esc(ty[1])}</b></span></div></div>`, k) },
-    { t: "6. Bonuspunten", d: `🔥 <b>5 goed op rij</b>: vanaf dan krijg je dubbele punten, zolang je reeks doorgaat.<br>💪 Had je een woord eerst <b>fout</b> en daarna <b>3× goed</b>? Dan krijg je <b>15 bonuspunten</b>.<br>⭐ 3× achter elkaar goed = woord <b>gekend</b>. Een gekend woord levert daarna de helft van de punten op, dus oefen vooral wat je nog niet kent.`,
+    { t: "6. Bonuspunten", d: `Bonussen krijg je bij <b>Kiezen</b> en <b>Typen</b>.<br>🔥 <b>5 goed op rij</b>: vanaf dan krijg je dubbele punten, zolang je reeks doorgaat.<br>💪 Had je een woord eerst <b>fout</b> en daarna <b>3× goed</b>? Dan krijg je <b>15 bonuspunten</b>.<br>⭐ 3× achter elkaar goed = woord <b>gekend</b>. Een gekend woord levert daarna de helft van de punten op, dus oefen vooral wat je nog niet kent.`,
       v: demo(`<div class="tour-badges"><div class="card"><span class="tour-big">🔥</span><b>5 op rij</b><span class="small muted">dubbele punten</span></div><div class="card"><span class="tour-big">💪</span><b>+15</b><span class="small muted">fout → 3× goed</span></div><div class="card"><span class="tour-big">⭐</span><b>Gekend</b><span class="small muted">3× goed</span></div></div>`, k) },
     { t: "7. Je prijs halen", d: `Is je pot vol? Dan verschijnt de knop <b>Prijs claimen</b>. Papa of mama vult de pincode in en je krijgt je prijs. Daarna begint je pot opnieuw.${cap > 0 ? ` Je kunt per dag maximaal <b>${cap} punten</b> verdienen; oefenen mag daarna nog steeds.` : ""}${st.team.enabled && S.kids.length > 1 ? ` Al je punten tellen óók voor de <b>samen-pot</b>: ${esc(st.team.prize)}. Help elkaar!` : ""}`,
       v: demo(`<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>Laat papa of mama de pincode invullen, dan krijg je: <b>${esc(k.prize || "je prijs")}</b></p><span class="btn btn-primary tour-hl" style="background:var(--gold);color:#1a1209;text-align:center">Prijs claimen</span></div>`, k) },
@@ -796,7 +840,7 @@ function tourSteps(track) {
   return [
     { t: "Welkom bij Woordjespot", d: `Jij beheert alles als ouder: kinderen, prijzen, woordenlijsten en instellingen. Kinderen hebben <b>geen account</b> nodig; ze doen mee met een eigen code (of de gezinscode). Deze uitleg loopt in een paar stappen alles met je door.`,
       v: demo(`<div class="tour-flow"><div class="card"><span class="tour-big">🧑</span><b>Ouder</b><span class="small muted">account + Beheer</span></div><span class="tour-arrow">→</span><div class="card"><span class="tour-big">📱</span><b>Kind</b><span class="small muted">eigen code</span></div></div>`) },
-    { t: "1. Kinderen toevoegen", d: `Ga naar <b>Beheer → Kinderen</b> en tik op <b>+ Kind toevoegen</b>. Vul per kind in: naam, hoeveel punten nodig zijn, de prijs, de vakken, een kleur en een plaatje. Vergeet niet op <b>Opslaan</b> te tikken. Hier kun je ook punten bijgeven of afhalen.`,
+    { t: "1. Kinderen toevoegen", d: `Ga naar <b>Beheer → Kinderen</b> en tik op <b>+ Kind toevoegen</b>. Vul per kind in: naam, hoeveel punten nodig zijn, de prijs, de vakken, een kleur en een plaatje. Vergeet niet op <b>Opslaan</b> te tikken; zolang dat nog moet, staat er "Nog niet opgeslagen". Hier kun je ook punten bijgeven of afhalen; dat telt niet mee voor de samen-pot.`,
       v: demo(`<div class="card stack"><div class="grid2"><div class="field"><span class="label">Naam</span><div class="tour-input">Sam</div></div><div class="field"><span class="label">Punten nodig</span><div class="tour-input">500</div></div></div><div class="field"><span class="label">Prijs</span><div class="tour-input">Een nieuw spelletje</div></div><span class="btn btn-primary tour-hl" style="text-align:center">Opslaan</span></div>`) },
     { t: "2. Woordenlijsten maken", d: `<b>Beheer → Woordenlijsten → + Nieuwe lijst</b>. Kies het vak en voor wie de lijst is. Vul de woordjes op een van deze manieren in:<br>📷 <b>Woordjes-scanner</b>: foto maken, de scanner zet de lijst klaar.<br>📋 <b>Plakken</b>: één paar per regel, Nederlands links: <i>de hond = le chien</i>.<br>✏️ <b>Zelf typen</b> in de tabel.`,
       v: demo(`<div class="card stack"><span class="btn btn-primary scanbtn tour-hl" style="text-align:center">📷 Open de woordjes-scanner</span><div class="tour-input" style="white-space:pre-line;min-height:0">de hond = le chien\nmeedoen; deelnemen = participer\ndansen (zij danst) = danser (elle danse)</div></div>`) },
@@ -804,9 +848,9 @@ function tourSteps(track) {
       v: demo(`<div class="card"><div class="lrow"><div class="t"><b>Frans H2 Magazine</b><span class="small muted">24 woorden · Sam</span></div><span class="btn btn-sm btn-ghost">Verbergen</span></div><div class="lrow"><div class="t"><b>Frans H1 Studio</b><span class="small muted">20 woorden · Sam · verborgen</span></div><span class="btn btn-sm btn-ghost tour-hl">Tonen</span></div></div>`) },
     { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. Je kunt de code daar ook zelf kiezen; het kind kan dat ook op de eigen telefoon. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account. Bij <b>Instellingen → Telefoons van de kinderen</b> zie je welke telefoons gekoppeld zijn, voor wie ze oefenen en wanneer ze voor het laatst gebruikt zijn. Daar kun je een telefoon een naam geven of hem <b>ontkoppelen</b>.`,
       v: demo(`<div class="card stack"><div class="label">Eigen code van ${esc(kname)}</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div><div class="card" style="margin-top:10px"><div class="lrow devrow"><span class="devicon">📱</span><div class="t"><b>iPhone · app op beginscherm</b><span class="small">Oefent voor ${esc(kname)}</span><span class="small muted" style="display:block">laatst gebruikt vandaag 19:42</span></div><span class="btn btn-sm btn-danger tour-hl">Ontkoppelen</span></div></div>`) },
-    { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""} en de <b>samen-pot</b>: alle punten tellen ook voor een gezamenlijke prijs.`,
+    { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen bij Kiezen en Typen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Flitsen kijkt het kind zelf na en telt daarom niet mee voor bonussen en gekende woorden. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""}; dat bewaakt de server, dus de datum op de telefoon verzetten helpt niet. De <b>samen-pot</b>: alle geoefende punten tellen ook voor een gezamenlijke prijs. Oefent een kind op twee toestellen, dan tellen de punten van allebei.`,
       v: demo(`<div class="card stack" style="--kid:var(--gold)"><div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(st.team.prize)}</h3></div><span class="num" style="font-size:1.3rem">540<span class="muted small"> / ${st.team.goal}</span></span></div><div class="bar gold"><i style="width:${pct(540, st.team.goal)}%"></i></div></div>`) },
-    { t: "6. Prijzen geven", d: `Is een pot vol, dan ziet het kind <b>Prijs claimen</b>. Op de telefoon van het kind vul jij de <b>pincode</b> in; op jouw eigen telefoon bevestig je met één tik. De pincode wijzig je bij Instellingen. Gegeven prijzen zie je terug bij het kind in Beheer.`,
+    { t: "6. Prijzen geven", d: `Is een pot vol, dan ziet het kind <b>Prijs claimen</b>. Op de telefoon van het kind vul jij de <b>pincode</b> in; op jouw eigen telefoon bevestig je met één tik. De pincode wijzig je bij Instellingen. Is de pincode 5 keer fout ingevuld, dan kan er 15 minuten geen prijs geclaimd worden; zo valt de code niet te raden. Gegeven prijzen zie je terug bij het kind in Beheer.`,
       v: demo(`<div class="modal" style="max-width:none;box-shadow:0 0 0 1px var(--line)"><h3>Prijs bevestigen</h3><p class="small muted">Papa of mama: vul de pincode in.</p><div class="pin tour-input tour-hl" style="text-align:center;letter-spacing:.4em">••••</div></div>`) },
     { t: "Klaar om te beginnen!", d: `Deze uitleg vind je altijd terug via de knop <b>?</b> bovenaan. Tik op <b>?</b> in het scherm van een kind (of op de link hieronder) voor de uitleg voor kinderen; leuk om samen door te lopen.`,
       v: demo(`<div class="tour-flow"><span class="tour-help tour-hl">?</span></div>`) },
@@ -877,6 +921,7 @@ async function claimKid() {
     await waitSaved(k.id);
     const { data, error } = await sb.rpc("claim_prize", { p_kid: k.id, p_pin: pin || null });
     if (error) throw error;
+    if (data?.error) throw new Error(data.error);   // foute pincode of te vaak geprobeerd
     await loadAll();
     S.modal = { type: "info", title: "Gefeliciteerd!", text: `${k.name} krijgt: ${data?.prize || k.prize}` }; render(); celebrate(220);
   };
@@ -886,7 +931,8 @@ async function claimKid() {
 async function claimTeam() {
   const t = settings().team;
   const doClaim = async pin => {
-    const { error } = await sb.rpc("claim_team", { p_pin: pin || null }); if (error) throw error;
+    const { data, error } = await sb.rpc("claim_team", { p_pin: pin || null }); if (error) throw error;
+    if (data?.error) throw new Error(data.error);
     await loadAll();
     S.modal = { type: "info", title: "Samen gelukt!", text: `Jullie krijgen: ${t.prize}` }; render(); celebrate(240);
   };
@@ -958,24 +1004,30 @@ function collectEdit() {
   if (g("lkid")) E.kid = g("lkid").value;
   document.querySelectorAll("[data-row]").forEach(inp => { const w = E.words[+inp.dataset.row]; if (w) w[inp.dataset.f] = inp.value; });
 }
+// Beheer → Kinderen: wat een ouder heeft veranderd maar nog niet opgeslagen, per kind.
+// Blijft staan als je intussen iets bij een ander kind aantikt of de punten aanpast.
+const kidDraft = {};
+const KID_FIELDS = ["name", "prize", "goal", "langs", "color", "avatar", "photo"];
+const kidEdit = k => Object.assign({}, k, kidDraft[k.id] || {});
+const kidDirty = k => !!kidDraft[k.id] && KID_FIELDS.some(f => f in kidDraft[k.id] && JSON.stringify(kidDraft[k.id][f] ?? null) !== JSON.stringify(k[f] ?? null));
 function readKidForm(k) {
   const g = id => document.getElementById(id);
-  if (!g("n-" + k.id)) return;
-  k.name = g("n-" + k.id).value.trim() || k.name;
-  k.prize = g("pr-" + k.id).value.trim();
-  k.goal = Math.max(10, Math.round(+g("g-" + k.id).value || k.goal));
+  if (!k || !g("n-" + k.id)) return;
+  const d = (kidDraft[k.id] ||= {}), cur = kidEdit(k);
+  d.name = g("n-" + k.id).value.trim() || cur.name;
+  d.prize = g("pr-" + k.id).value.trim();
+  d.goal = Math.max(10, Math.round(+g("g-" + k.id).value || cur.goal));
   const langs = Object.keys(LANGS).filter(c => g(`lg-${k.id}-${c}`)?.checked);
-  if (langs.length) k.langs = langs;
+  d.langs = langs.length ? langs : cur.langs;
+  // alleen bewaren wat echt anders is dan wat er opgeslagen staat
+  for (const f of KID_FIELDS) if (f in d && JSON.stringify(d[f] ?? null) === JSON.stringify(k[f] ?? null)) delete d[f];
+  if (!Object.keys(d).length) delete kidDraft[k.id];
 }
-async function setPoints(k, pts) {
-  const d = clone(prog(k.id));
-  pts = Math.max(0, Math.round(pts));
-  d.teamEarned = Math.max(0, (d.teamEarned || 0) + (pts - (d.points || 0)));
-  d.points = pts;
-  if (pts === 0) d.day = { d: "", e: 0 };
-  const { data, error } = await sb.rpc("parent_set_progress", { p_kid: k.id, p_data: d });
+// Ouder past punten aan op de server ('add' = erbij/eraf, 'set' = op een getal). Telt niet mee voor de samen-pot.
+async function setPoints(k, mode, value) {
+  const { data, error } = await sb.rpc("parent_points", { p_kid: k.id, p_mode: mode, p_value: Math.round(value) });
   if (error) throw error;
-  S.progress[k.id] = { data: d, rev: data || 0 };
+  S.progress[k.id] = { data: withPending(k.id, Object.assign(emptyProgress(), data.data || {})), rev: data.rev || 0 };
 }
 
 async function copyFrom(id) {
@@ -995,6 +1047,7 @@ $app.addEventListener("click", async e => {
   if (a !== "kick-devices") S.confirmKick = false;
   if (a !== "remove-device") S.confirmDev = null;
   if (a !== "new-kid-code") S.confirmKidCode = null;
+  if (S.view === "parent" && S.parentTab === "kids") for (const x of S.kids) readKidForm(x);  // ingevulde velden bewaren
   switch (a) {
     case "retry": S.view = "loading"; render(); route(); break;
     case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;
@@ -1049,16 +1102,19 @@ $app.addEventListener("click", async e => {
       must(await sb.from("kids").insert({ family_id: S.family.id, name: "Nieuw kind", color, avatar: pick(AVATARS), langs: ["en"], sort: S.kids.length }));
       await loadAll();
     }, "Kind toegevoegd. Pas de naam en vakken aan en tik op Opslaan."); break;
-    case "color": readKidForm(k); k.color = +el.dataset.v; render(); break;
-    case "avatar": readKidForm(k); k.avatar = el.dataset.v; k.photo = null; render(); break;
-    case "save-kid": readKidForm(k); await busy(async () => {
-      must(await sb.from("kids").update({ name: k.name, prize: k.prize, goal: k.goal, langs: k.langs, color: k.color, avatar: k.avatar, photo: k.photo }).eq("id", k.id));
-      await loadAll();
-    }, "Opgeslagen"); break;
+    case "color": (kidDraft[id] ||= {}).color = +el.dataset.v; render(); break;
+    case "avatar": Object.assign(kidDraft[id] ||= {}, { avatar: el.dataset.v, photo: null }); render(); break;
+    case "save-kid": {
+      const d = kidEdit(k);
+      await busy(async () => {
+        must(await sb.from("kids").update({ name: d.name, prize: d.prize, goal: d.goal, langs: d.langs, color: d.color, avatar: d.avatar, photo: d.photo }).eq("id", k.id));
+        delete kidDraft[k.id];
+        await loadAll();
+      }, "Opgeslagen"); break; }
     case "del-kid":
       if (S.confirmDel !== id) { S.confirmDel = id; render(); break; }
       S.confirmDel = null;
-      await busy(async () => { must(await sb.from("kids").delete().eq("id", id)); delete S.progress[id]; await loadAll(); }, "Verwijderd"); break;
+      await busy(async () => { must(await sb.from("kids").delete().eq("id", id)); delete S.progress[id]; delete kidDraft[id]; delete pend[id]; savePend(); await loadAll(); }, "Verwijderd"); break;
     case "set-kid-code": {
       const inp = document.getElementById(myKid() ? "my-code" : "kc-" + id);
       const v = (inp?.value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -1068,8 +1124,8 @@ $app.addEventListener("click", async e => {
       if (S.confirmKidCode !== id) { S.confirmKidCode = id; render(); break; }
       S.confirmKidCode = null;
       await busy(async () => { must(await sb.rpc("new_kid_code", { p_kid: id })); await loadAll(); }, `Nieuwe code voor ${k?.name || "dit kind"}. De oude code werkt niet meer.`); break;
-    case "adj": await busy(() => setPoints(k, prog(k.id).points + +el.dataset.v)); break;
-    case "adj-reset": await busy(() => setPoints(k, 0), "Punten en dagteller op 0 gezet"); break;
+    case "adj": await busy(() => setPoints(k, "add", +el.dataset.v)); break;
+    case "adj-reset": await busy(() => setPoints(k, "set", 0), "Punten en dagteller op 0 gezet"); break;
     // beheer: lijsten
     case "new-list": S.newLang = el.dataset.lang; openEdit(null); break;
     case "edit-list": openEdit(id); break;
@@ -1167,7 +1223,7 @@ $app.addEventListener("submit", async e => {
     try { await cb(v); }
     catch (err) {
       if (!S.modal || S.modal.type !== "pin") return;
-      S.modal.busy = false; S.modal.err = String(err?.message || "").includes("PIN") ? "Die code klopt niet" : errMsg(err); render();
+      S.modal.busy = false; S.modal.err = String(err?.message || "") === "PIN" ? "Die code klopt niet. Na 5 foute pogingen moet je 15 minuten wachten." : errMsg(err); render();
     }
   }
   if (f === "join") {

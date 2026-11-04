@@ -1,0 +1,18 @@
+# Houdt de gratis Supabase-database wakker: Supabase zet een gratis project op pauze
+# als het een week niet gebruikt wordt (bijvoorbeeld in de zomervakantie).
+# Elke maandag en donderdag vraagt dit "ben je er nog?" aan de database.
+# Mislukt het, dan krijgt Noud een mail van GitHub.
+name: Database wakker houden
+on:
+  schedule:
+    - cron: "23 6 * * 1,4"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Database aanroepen
+        run: |
+          curl -fsS -X POST "https://thkcqtphzuetcysvpzyx.supabase.co/rest/v1/rpc/ping" \
+            -H "apikey: sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l" \
+            -H "Content-Type: application/json" -d '{}'
