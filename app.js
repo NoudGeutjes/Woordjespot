@@ -90,6 +90,51 @@ function readHash() {
   if (m) { S.joinCode = m[1].toUpperCase(); history.replaceState(null, "", location.pathname + location.search); }
 }
 
+/* ---------- welk toestel is dit? ---------- */
+async function deviceName() {
+  const ua = navigator.userAgent || "";
+  let dev;
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) dev = "iPad";
+  else if (/iPhone|iPod/.test(ua)) dev = "iPhone";
+  else if (/Android/.test(ua)) {
+    let model = "";
+    try { model = (await navigator.userAgentData?.getHighEntropyValues?.(["model"]))?.model || ""; } catch {}
+    if (!model) { const m = ua.match(/Android [\d.]+; ([^;)]+?)(?: Build|\))/); if (m && m[1].trim() !== "K") model = m[1].trim(); }
+    dev = (/Mobile/.test(ua) ? "Android-telefoon" : "Android-tablet") + (model ? " (" + model + ")" : "");
+  }
+  else if (/CrOS/.test(ua)) dev = "Chromebook";
+  else if (/Windows/.test(ua)) dev = "Windows-computer";
+  else if (/Macintosh/.test(ua)) dev = "Mac";
+  else if (/Linux/.test(ua)) dev = "Linux-computer";
+  else dev = "Onbekend toestel";
+  const app = matchMedia?.("(display-mode: standalone)").matches || navigator.standalone;
+  const br = /Edg/.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /Firefox|FxiOS/.test(ua) ? "Firefox"
+    : /OPR|Opera/.test(ua) ? "Opera" : /CriOS|Chrome/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
+  return dev + (app ? " · app op beginscherm" : br ? " · " + br : "");
+}
+let lastHello = 0;
+async function helloDevice() {
+  if (!S.member || isParent() || Date.now() - lastHello < 30 * 60e3) return;
+  lastHello = Date.now();
+  try { await sb.rpc("hello_device", { p_name: await deviceName() }); } catch {}  // oude database: geen probleem
+}
+function fmtWhen(ts) {
+  if (!ts) return "";
+  const d = new Date(ts), now = new Date(), day = 864e5;
+  const t = d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+  const diff = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / day);
+  if (diff === 0) return "vandaag " + t;
+  if (diff === 1) return "gisteren " + t;
+  return d.toLocaleDateString("nl-NL", { day: "numeric", month: "short", ...(d.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}) });
+}
+async function loadDevices() {
+  const r = await sb.rpc("family_devices");
+  if (!r.error) { S.devices = r.data || []; S.deviceCount = S.devices.length; return; }
+  S.devices = null;  // database nog niet bijgewerkt: alleen het aantal tonen
+  const c = await sb.from("members").select("user_id", { count: "exact", head: true }).eq("family_id", S.family.id).in("role", ["device", "kid"]);
+  S.deviceCount = c.count ?? 0;
+}
+
 /* ---------- data laden ---------- */
 async function loadMember() {
   const uid = S.session?.user?.id; if (!uid) { S.member = null; return; }
@@ -126,7 +171,7 @@ async function loadAll() {
 const liveViews = new Set(["home", "kid"]);
 async function refresh() {
   if (!S.member) return;
-  try { await loadAll(); if (liveViews.has(S.view) && !S.modal && !S.tour) render(); }
+  try { helloDevice(); await loadAll(); if (liveViews.has(S.view) && !S.modal && !S.tour) render(); }
   catch { try { await loadMember(); if (!S.member) route(); } catch {} }  // bijv. telefoon afgemeld door een nieuwe code
 }
 
@@ -144,6 +189,7 @@ async function route() {
       if (r.error) toast(errMsg(r.error)); else { await loadMember(); if (S.member) toast("Je bent nu ouder in dit gezin"); }
     }
     if (!S.member) { S.view = S.session.user.is_anonymous ? "join" : "setup"; render(); return; }
+    helloDevice();
     await loadAll();
     const imp = ssGet("wp-import");
     if (imp && isParent()) { ssSet("wp-import", null); openEdit(null, imp); return; }
@@ -561,6 +607,32 @@ function kidCodeHtml(k, dis) {
     <details><summary class="small">Zelf een code kiezen</summary><div class="grid2" style="margin-top:8px"><input id="kc-${k.id}" maxlength="10" placeholder="Bijv. TIJGER27" aria-label="Eigen code voor ${esc(k.name)}" autocapitalize="characters" style="text-transform:uppercase"><button data-act="set-kid-code" data-id="${k.id}" ${dis}>Opslaan</button></div>
       <p class="small muted" style="margin-top:6px">6 tot 10 letters of cijfers. ${esc(k.name)} kan dit ook zelf doen op de eigen telefoon. Telefoons die al meedoen blijven aangemeld.</p></details></div>`;
 }
+function devicesHtml(dis) {
+  const n = S.deviceCount, list = S.devices;
+  let rows = "";
+  if (list === undefined) rows = `<p class="small muted">Laden…</p>`;
+  else if (list === null) rows = `<p class="small muted">Nu aangemeld: ${n ?? "…"} ${n === 1 ? "telefoon" : "telefoons"}. Draai de nieuwe database-opzet (supabase/schema.sql) om te zien welke telefoons het zijn.</p>`;
+  else if (!list.length) rows = `<p class="small muted">Er is nog geen telefoon gekoppeld. Geef een kind de eigen code (bij Kinderen) of gebruik de gezinscode.</p>`;
+  else {
+    const order = id => { const i = S.kids.findIndex(k => k.id === id); return i < 0 ? 999 : i; };
+    rows = [...list].sort((a, b) => order(a.kid_id) - order(b.kid_id) || String(a.since).localeCompare(String(b.since))).map(d => {
+      const kid = d.role === "kid" ? kidById(d.kid_id) : null;
+      const who = d.role === "kid" ? (kid ? "Oefent voor " + esc(kid.name) : "Oefent voor een verwijderd kind") : "Gezinscode: oefent voor alle kinderen";
+      const icon = /computer|Mac|Chromebook/.test(d.device || "") ? "💻" : /iPad|tablet/.test(d.device || "") ? "📲" : "📱";
+      const title = d.label || d.device || "Onbekend toestel";
+      const sub = [d.label && d.device ? esc(d.device) : "", d.device ? "" : "nog niet geopend sinds de laatste update",
+        "gekoppeld " + esc(fmtWhen(d.since)), d.seen ? "laatst gebruikt " + esc(fmtWhen(d.seen)) : ""].filter(Boolean).join(" · ");
+      return `<div class="lrow devrow"><span class="devicon" aria-hidden="true">${icon}</span><div class="t"><b>${esc(title)}</b>
+          <span class="small">${who}</span><span class="small muted" style="display:block">${sub}</span>
+          <details><summary class="small">Naam geven</summary><div class="grid2" style="margin-top:6px"><input id="dl-${d.id}" maxlength="40" value="${esc(d.label || "")}" placeholder="Bijv. telefoon van ${esc(kid?.name || "Sam")}" aria-label="Naam voor deze telefoon"><button class="btn-sm" data-act="label-device" data-dev="${d.id}" ${dis}>Opslaan</button></div></details></div>
+        <button class="btn-sm btn-danger" data-act="remove-device" data-dev="${d.id}" ${dis}>${S.confirmDev === d.id ? "Echt ontkoppelen?" : "Ontkoppelen"}</button></div>`;
+    }).join("");
+  }
+  return `<div class="card stack"><h3>Telefoons van de kinderen</h3>
+    <div>${rows}</div>
+    <p class="small muted">Een ontkoppelde telefoon kan niet meer oefenen tot er opnieuw een code is ingevuld. Is een code uitgelekt? Maak dan ook een nieuwe code (bij Kinderen of hierboven).</p>
+    ${n > 1 ? `<button class="btn-sm btn-danger" data-act="kick-devices" ${dis}>${S.confirmKick ? "Echt allemaal ontkoppelen?" : "Alle kindertelefoons ontkoppelen"}</button>` : ""}</div>`;
+}
 function viewParent() {
   const st = settings(), dis = S.busy ? "disabled" : "";
   const tabs = [["kids", "Kinderen"], ["lists", "Woordenlijsten"], ["settings", "Instellingen"]];
@@ -631,9 +703,7 @@ function viewParent() {
       <div class="card stack"><h3>Pincode voor prijzen</h3>
         <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt.</p>
         <div class="grid2"><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="Nieuwe code (4-8 cijfers)" aria-label="Nieuwe pincode"><button data-act="save-pin" ${dis}>Wijzig code</button></div></div>
-      <div class="card stack"><h3>Telefoons van de kinderen</h3>
-        <p class="small muted">Nu aangemeld: ${S.deviceCount ?? "…"} ${S.deviceCount === 1 ? "telefoon" : "telefoons"}.</p>
-        <button class="btn-sm btn-danger" data-act="kick-devices" ${dis}>${S.confirmKick ? "Echt allemaal afmelden?" : "Alle kindertelefoons afmelden"}</button></div>
+      ${devicesHtml(dis)}
       <details class="card"><summary>Overzetten uit de Google-versie</summary>
         <div class="stack" style="margin-top:10px">
           <p class="small muted">Open je Google Sheet "Woordjespot", ga naar het tabblad <b>data</b>, selecteer kolom A en B (klik op de letter A, houd Shift ingedrukt en klik op B), kopieer met Ctrl + C en plak hieronder.</p>
@@ -738,8 +808,8 @@ function tourSteps(track) {
       v: demo(`<div class="card stack"><span class="btn btn-primary scanbtn tour-hl" style="text-align:center">📷 Open de woordjes-scanner</span><div class="tour-input" style="white-space:pre-line;min-height:0">de hond = le chien\nmeedoen; deelnemen = participer\ndansen (zij danst) = danser (elle danse)</div></div>`) },
     { t: "3. Slim schrijven in een lijst", d: `Meerdere betekenissen scheid je met <b>;</b> &nbsp;(alle zijn goed). Vervoegingen en meervouden zet je <b>tussen haakjes</b>; die hoeven kinderen niet te typen. Na de toets tik je op <b>Verbergen</b>, dan oefenen ze alleen wat nu telt. Woorden met hetzelfde vraagwoord in de geoefende lijsten rekenen elkaars antwoord goed.`,
       v: demo(`<div class="card"><div class="lrow"><div class="t"><b>Frans H2 Magazine</b><span class="small muted">24 woorden · Sam</span></div><span class="btn btn-sm btn-ghost">Verbergen</span></div><div class="lrow"><div class="t"><b>Frans H1 Studio</b><span class="small muted">20 woorden · Sam · verborgen</span></div><span class="btn btn-sm btn-ghost tour-hl">Tonen</span></div></div>`) },
-    { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. Je kunt de code daar ook zelf kiezen; het kind kan dat ook op de eigen telefoon. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account.`,
-      v: demo(`<div class="card stack"><div class="label">Eigen code van ${esc(kname)}</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div>`) },
+    { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. Je kunt de code daar ook zelf kiezen; het kind kan dat ook op de eigen telefoon. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account. Bij <b>Instellingen → Telefoons van de kinderen</b> zie je welke telefoons gekoppeld zijn, voor wie ze oefenen en wanneer ze voor het laatst gebruikt zijn. Daar kun je een telefoon een naam geven of hem <b>ontkoppelen</b>.`,
+      v: demo(`<div class="card stack"><div class="label">Eigen code van ${esc(kname)}</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div><div class="card" style="margin-top:10px"><div class="lrow devrow"><span class="devicon">📱</span><div class="t"><b>iPhone · app op beginscherm</b><span class="small">Oefent voor ${esc(kname)}</span><span class="small muted" style="display:block">laatst gebruikt vandaag 19:42</span></div><span class="btn btn-sm btn-danger tour-hl">Ontkoppelen</span></div></div>`) },
     { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""} en de <b>samen-pot</b>: alle punten tellen ook voor een gezamenlijke prijs.`,
       v: demo(`<div class="card stack" style="--kid:var(--gold)"><div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(st.team.prize)}</h3></div><span class="num" style="font-size:1.3rem">540<span class="muted small"> / ${st.team.goal}</span></span></div><div class="bar gold"><i style="width:${pct(540, st.team.goal)}%"></i></div></div>`) },
     { t: "6. Prijzen geven", d: `Is een pot vol, dan ziet het kind <b>Prijs claimen</b>. Op de telefoon van het kind vul jij de <b>pincode</b> in; op jouw eigen telefoon bevestig je met één tik. De pincode wijzig je bij Instellingen. Gegeven prijzen zie je terug bij het kind in Beheer.`,
@@ -971,6 +1041,7 @@ $app.addEventListener("click", async e => {
   if (a !== "reset-team") S.confirmTeam = false;
   if (a !== "new-codes") S.confirmCodes = false;
   if (a !== "kick-devices") S.confirmKick = false;
+  if (a !== "remove-device") S.confirmDev = null;
   if (a !== "new-kid-code") S.confirmKidCode = null;
   switch (a) {
     case "retry": S.view = "loading"; render(); route(); break;
@@ -1002,7 +1073,7 @@ $app.addEventListener("click", async e => {
     case "parent": S.view = "parent"; S.edit = null; render(); break;
     case "ptab":
       S.parentTab = el.dataset.v; render();
-      if (S.parentTab === "settings") { const r = await sb.from("members").select("user_id", { count: "exact", head: true }).eq("family_id", S.family.id).in("role", ["device", "kid"]); S.deviceCount = r.count ?? 0; render(); }
+      if (S.parentTab === "settings") { S.devices = undefined; render(); try { await loadDevices(); } catch {} render(); }
       break;
     case "help": openTour(S.view === "kid" || !isParent() ? "kid" : "parent"); break;
     case "tour-open": openTour(el.dataset.v); break;
@@ -1100,7 +1171,15 @@ $app.addEventListener("click", async e => {
     case "kick-devices":
       if (!S.confirmKick) { S.confirmKick = true; render(); break; }
       S.confirmKick = false;
-      await busy(async () => { must(await sb.from("members").delete().eq("family_id", S.family.id).in("role", ["device", "kid"])); S.deviceCount = 0; }, "Alle kindertelefoons zijn afgemeld"); break;
+      await busy(async () => { must(await sb.from("members").delete().eq("family_id", S.family.id).in("role", ["device", "kid"])); S.deviceCount = 0; if (S.devices) S.devices = []; }, "Alle kindertelefoons zijn ontkoppeld"); break;
+    case "remove-device": {
+      const dev = el.dataset.dev;
+      if (S.confirmDev !== dev) { S.confirmDev = dev; render(); break; }
+      S.confirmDev = null;
+      await busy(async () => { must(await sb.rpc("remove_device", { p_user: dev })); await loadDevices(); }, "Telefoon ontkoppeld"); break; }
+    case "label-device": {
+      const dev = el.dataset.dev, v = document.getElementById("dl-" + dev)?.value || "";
+      await busy(async () => { must(await sb.rpc("set_device_label", { p_user: dev, p_label: v })); await loadDevices(); }, v.trim() ? "Naam opgeslagen" : "Naam weggehaald"); break; }
     case "g-import": {
       const txt = document.getElementById("gimport").value;
       if (!txt.trim()) { toast("Plak eerst kolom A en B uit het tabblad data"); break; }

@@ -73,6 +73,9 @@ create table if not exists public.kid_codes (
 alter table public.members add column if not exists kid_id uuid references public.kids on delete cascade;
 alter table public.members drop constraint if exists members_role_check;
 alter table public.members add constraint members_role_check check (role in ('parent','device','kid'));
+alter table public.members add column if not exists device_name text;   -- bijv. "iPhone · Safari" (door de telefoon zelf gemeld)
+alter table public.members add column if not exists label text;         -- naam die een ouder aan de telefoon geeft
+alter table public.members add column if not exists last_seen timestamptz;
 
 create index if not exists kids_family_idx  on public.kids(family_id);
 create index if not exists lists_family_idx on public.lists(family_id);
@@ -414,9 +417,45 @@ language sql stable security definer set search_path = public as $$
   select code from public.kid_codes where kid_id = public.my_kid()
 $$;
 
+-- Telefoon meldt zich: welk toestel het is en wanneer het voor het laatst gebruikt is
+create or replace function public.hello_device(p_name text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.members set device_name = left(nullif(trim(p_name), ''), 60), last_seen = now() where user_id = auth.uid();
+end $$;
+
+-- Overzicht van de telefoons van de kinderen (alleen ouders)
+create or replace function public.family_devices() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare fid uuid := public.my_family();
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', m.user_id, 'role', m.role, 'kid_id', m.kid_id, 'device', m.device_name,
+            'label', m.label, 'since', m.created_at, 'seen', m.last_seen) order by m.created_at)
+          from public.members m where m.family_id = fid and m.role in ('device','kid')), '[]'::jsonb);
+end $$;
+
+-- Ouder geeft een telefoon een eigen naam
+create or replace function public.set_device_label(p_user uuid, p_label text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  update public.members set label = left(nullif(trim(p_label), ''), 40)
+    where user_id = p_user and family_id = public.my_family() and role in ('device','kid');
+end $$;
+
+-- Ouder ontkoppelt één telefoon
+create or replace function public.remove_device(p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  delete from public.members where user_id = p_user and family_id = public.my_family() and role in ('device','kid');
+end $$;
+
 grant execute on function public.create_family(text, text), public.join_family(text), public.save_progress(uuid, jsonb, int),
   public.parent_set_progress(uuid, jsonb), public.claim_prize(uuid, text), public.claim_team(text), public.reset_team(),
   public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.set_join_code(text), public.my_family(), public.is_parent(),
-  public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code()
+  public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code(),
+  public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid)
   to authenticated;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger() from public, anon, authenticated;
