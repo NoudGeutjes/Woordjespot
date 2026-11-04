@@ -16,6 +16,7 @@
 
 ## Beheer en mails
 - `beheer/index.html` (woordjespot.nl/beheer): overzicht van alle gezinnen en ouderaccounts, alleen voor accounts in tabel `app_admins` (functie `admin_overview`). Mailinstellingen via `admin_set_mail`, testmail via `admin_test_mail`.
+- Gezin uit-/aanzetten via `admin_set_family_active` (kolom `families.disabled_at`; dan geven `my_family()`, `is_parent()` en `my_kid()` niets terug, dus ouder en kindertelefoons kunnen niets en zien via `my_status()` de melding "Woordjespot staat uit"). Aanmelding zonder gezin verwijderen via `admin_delete_account`.
 - Twee ouders delen één account (de oudercode is vervallen in versie 16).
 - Meldingen bij een nieuw ouderaccount of nieuw gezin: triggers `notify_new_user` / `notify_new_parent` → `send_mail` (Resend via pg_net, sleutel in Vault als `resend_api_key`). Een mislukte mail mag een aanmelding nooit tegenhouden.
 - Opmaak van de mails die ouders krijgen (bevestigen, wachtwoord): `supabase/mails/`, te plakken in Supabase → Authentication → Emails → Templates.
