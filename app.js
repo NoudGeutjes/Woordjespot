@@ -689,6 +689,8 @@ function viewEdit() {
 }
 
 /* ---------- uitleg-wizard (rondleiding) ---------- */
+/* LET OP: pas deze uitleg aan bij elke wijziging die gebruikers merken (punten, bonussen, nakijken, schermen, knoppen).
+   Zie CLAUDE.md. Iedereen de nieuwe uitleg laten zien? Verhoog de sleutel in TOUR_SEEN. */
 const TOUR_SEEN = t => "wp-tour-" + t;
 function tourKid() {
   const k = kidById(S.kidId);
