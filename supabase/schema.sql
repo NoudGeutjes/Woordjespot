@@ -391,9 +391,32 @@ begin
   return c;
 end $$;
 
+-- Zelf een code kiezen voor een kind: het kind zelf (op de eigen telefoon) of een ouder
+create or replace function public.set_kid_code(p_kid uuid, p_code text) returns text
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family(); c text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
+begin
+  if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then raise exception 'Onbekend kind'; end if;
+  if not public.is_parent() and coalesce(public.my_kid() = p_kid, false) = false then raise exception 'Je kunt alleen je eigen code kiezen'; end if;
+  if length(c) < 6 or length(c) > 10 then raise exception 'Kies een code van 6 tot 10 letters of cijfers'; end if;
+  if exists (select 1 from public.families where join_code = c or parent_code = c)
+     or exists (select 1 from public.kid_codes where code = c and kid_id <> p_kid) then
+    raise exception 'Deze code is al in gebruik. Kies een andere.';
+  end if;
+  insert into public.kid_codes(kid_id, family_id, code) values (p_kid, fid, c)
+    on conflict (kid_id) do update set code = excluded.code;
+  return c;
+end $$;
+
+-- Eigen code opvragen op de telefoon van een kind
+create or replace function public.my_kid_code() returns text
+language sql stable security definer set search_path = public as $$
+  select code from public.kid_codes where kid_id = public.my_kid()
+$$;
+
 grant execute on function public.create_family(text, text), public.join_family(text), public.save_progress(uuid, jsonb, int),
   public.parent_set_progress(uuid, jsonb), public.claim_prize(uuid, text), public.claim_team(text), public.reset_team(),
   public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.set_join_code(text), public.my_family(), public.is_parent(),
-  public.my_kid(), public.family_codes(), public.new_kid_code(uuid)
+  public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code()
   to authenticated;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger() from public, anon, authenticated;

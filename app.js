@@ -109,7 +109,8 @@ async function loadAll() {
   ]);
   for (const r of [f, k, l, p]) if (r.error) throw r.error;
   S.family = f.data; S.kids = k.data || [];
-  S.codes = null;
+  S.codes = null; S.myCode = null;
+  if (myKid()) { const mc = await sb.rpc("my_kid_code"); if (!mc.error) S.myCode = mc.data; }
   if (isParent()) {
     const c = await sb.rpc("family_codes");
     if (!c.error) S.codes = c.data;
@@ -364,6 +365,9 @@ function viewKid() {
       ${p.bestStreak ? `<li>Jouw langste reeks: ${p.bestStreak} goed op rij.</li>` : ""}</ul></details>
     <div class="sticky-start"><button class="btn-primary btn-block" style="font-size:1.15rem;min-height:56px" data-act="start" ${S.sel.lists.length ? "" : "disabled"}>Start rondje${S.sel.lists.length > 1 ? ` · ${S.sel.lists.length} lijsten` : ""}</button></div>
     ${othersHtml}
+    ${myKid() && myKid() === k.id && S.myCode ? `<details class="card small"><summary>Mijn code: <b>${esc(S.myCode)}</b></summary>
+      <div class="stack" style="margin-top:8px"><p class="muted">Deze code heb je nodig als je opnieuw moet inloggen, bijvoorbeeld op een nieuwe telefoon. Kies er zelf een die je makkelijk onthoudt: 6 tot 10 letters of cijfers. Vertel hem niet aan anderen.</p>
+      <div class="grid2"><input id="my-code" maxlength="10" placeholder="Bijv. TIJGER27" aria-label="Nieuwe code" autocapitalize="characters" style="text-transform:uppercase"><button data-act="set-kid-code" data-id="${k.id}" ${S.busy ? "disabled" : ""}>Opslaan</button></div></div></details>` : ""}
     ${p.claims?.length ? `<section class="stack"><div class="label">Verdiende prijzen</div><ul class="history small">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></section>` : ""}
     ${!back ? `<div class="footer small muted"><button class="linkbtn" data-act="ask-logout">Afmelden</button></div>` : ""}
   </div></div>`;
@@ -553,7 +557,9 @@ function kidCodeHtml(k, dis) {
   return `<div class="field"><span class="label">Eigen code van ${esc(k.name)}</span>
     <div class="row between"><div class="code" style="font-size:1.4rem">${esc(c)}</div><button class="btn-sm btn-ghost" data-act="new-kid-code" data-id="${k.id}" ${dis}>${S.confirmKidCode === k.id ? "Echt een nieuwe code?" : "Nieuwe code"}</button></div>
     <p class="small muted">Met deze code oefent een telefoon alleen voor ${esc(k.name)}. De punten van de anderen zijn wel te zien. Of stuur deze link:</p>
-    <div class="row"><input id="kidlink-${k.id}" readonly value="${esc(SITE + "#code=" + c)}"><button class="btn-sm" data-act="copy" data-target="kidlink-${k.id}">Kopieer</button></div></div>`;
+    <div class="row"><input id="kidlink-${k.id}" readonly value="${esc(SITE + "#code=" + c)}"><button class="btn-sm" data-act="copy" data-target="kidlink-${k.id}">Kopieer</button></div>
+    <details><summary class="small">Zelf een code kiezen</summary><div class="grid2" style="margin-top:8px"><input id="kc-${k.id}" maxlength="10" placeholder="Bijv. TIJGER27" aria-label="Eigen code voor ${esc(k.name)}" autocapitalize="characters" style="text-transform:uppercase"><button data-act="set-kid-code" data-id="${k.id}" ${dis}>Opslaan</button></div>
+      <p class="small muted" style="margin-top:6px">6 tot 10 letters of cijfers. ${esc(k.name)} kan dit ook zelf doen op de eigen telefoon. Telefoons die al meedoen blijven aangemeld.</p></details></div>`;
 }
 function viewParent() {
   const st = settings(), dis = S.busy ? "disabled" : "";
@@ -719,6 +725,8 @@ function tourSteps(track) {
       v: demo(`<div class="tour-badges"><div class="card"><span class="tour-big">🔥</span><b>5 op rij</b><span class="small muted">dubbele punten</span></div><div class="card"><span class="tour-big">💪</span><b>+15</b><span class="small muted">fout → 3× goed</span></div><div class="card"><span class="tour-big">⭐</span><b>Gekend</b><span class="small muted">3× goed</span></div></div>`, k) },
     { t: "7. Je prijs halen", d: `Is je pot vol? Dan verschijnt de knop <b>Prijs claimen</b>. Papa of mama vult de pincode in en je krijgt je prijs. Daarna begint je pot opnieuw.${cap > 0 ? ` Je kunt per dag maximaal <b>${cap} punten</b> verdienen; oefenen mag daarna nog steeds.` : ""}${st.team.enabled && S.kids.length > 1 ? ` Al je punten tellen óók voor de <b>samen-pot</b>: ${esc(st.team.prize)}. Help elkaar!` : ""}`,
       v: demo(`<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>Laat papa of mama de pincode invullen, dan krijg je: <b>${esc(k.prize || "je prijs")}</b></p><span class="btn btn-primary tour-hl" style="background:var(--gold);color:#1a1209;text-align:center">Prijs claimen</span></div>`, k) },
+    { t: "8. Je eigen code", d: `Op je eigen telefoon zie je onderaan <b>Mijn code</b>. Daar kun je zelf een code kiezen die je makkelijk onthoudt, van 6 tot 10 letters of cijfers. Die code heb je alleen nodig als je opnieuw moet inloggen. Onderaan zie je ook hoe ver de anderen zijn.`,
+      v: demo(`<div class="card stack small"><div>Mijn code: <b>TIJGER27</b></div><div class="grid2"><div class="tour-input">TIJGER27</div><span class="btn tour-hl" style="text-align:center">Opslaan</span></div></div>`, k) },
   ];
   const k0 = S.kids[0], code = (k0 && S.codes?.kids?.[k0.id]) || "SAM4821", kname = k0?.name || "Sam";
   return [
@@ -730,7 +738,7 @@ function tourSteps(track) {
       v: demo(`<div class="card stack"><span class="btn btn-primary scanbtn tour-hl" style="text-align:center">📷 Open de woordjes-scanner</span><div class="tour-input" style="white-space:pre-line;min-height:0">de hond = le chien\nmeedoen; deelnemen = participer\ndansen (zij danst) = danser (elle danse)</div></div>`) },
     { t: "3. Slim schrijven in een lijst", d: `Meerdere betekenissen scheid je met <b>;</b> &nbsp;(alle zijn goed). Vervoegingen en meervouden zet je <b>tussen haakjes</b>; die hoeven kinderen niet te typen. Na de toets tik je op <b>Verbergen</b>, dan oefenen ze alleen wat nu telt. Woorden met hetzelfde vraagwoord in de geoefende lijsten rekenen elkaars antwoord goed.`,
       v: demo(`<div class="card"><div class="lrow"><div class="t"><b>Frans H2 Magazine</b><span class="small muted">24 woorden · Sam</span></div><span class="btn btn-sm btn-ghost">Verbergen</span></div><div class="lrow"><div class="t"><b>Frans H1 Studio</b><span class="small muted">20 woorden · Sam · verborgen</span></div><span class="btn btn-sm btn-ghost tour-hl">Tonen</span></div></div>`) },
-    { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account.`,
+    { t: "4. Telefoons van de kinderen", d: `Elk kind heeft een <b>eigen code</b> (bij <b>Beheer → Kinderen</b>). Met die code oefent een telefoon alleen voor dat kind, en zie je wel hoe ver de anderen zijn. Je kunt de code daar ook zelf kiezen; het kind kan dat ook op de eigen telefoon. De <b>gezinscode</b> (bij Instellingen) is voor een gedeelde tablet: daarmee kan iedereen oefenen. Op de telefoon open je woordjespot.nl, tik je op "Ik heb een code" en vul je hem in. Of stuur de link. Zet de site daarna op het beginscherm, dan werkt hij als app. Je partner gebruikt de <b>oudercode</b> met een eigen account.`,
       v: demo(`<div class="card stack"><div class="label">Eigen code van ${esc(kname)}</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div>`) },
     { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""} en de <b>samen-pot</b>: alle punten tellen ook voor een gezamenlijke prijs.`,
       v: demo(`<div class="card stack" style="--kid:var(--gold)"><div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(st.team.prize)}</h3></div><span class="num" style="font-size:1.3rem">540<span class="muted small"> / ${st.team.goal}</span></span></div><div class="bar gold"><i style="width:${pct(540, st.team.goal)}%"></i></div></div>`) },
@@ -1028,6 +1036,11 @@ $app.addEventListener("click", async e => {
       if (S.confirmDel !== id) { S.confirmDel = id; render(); break; }
       S.confirmDel = null;
       await busy(async () => { must(await sb.from("kids").delete().eq("id", id)); delete S.progress[id]; await loadAll(); }, "Verwijderd"); break;
+    case "set-kid-code": {
+      const inp = document.getElementById(myKid() ? "my-code" : "kc-" + id);
+      const v = (inp?.value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (v.length < 6 || v.length > 10) { toast("Kies een code van 6 tot 10 letters of cijfers"); break; }
+      await busy(async () => { must(await sb.rpc("set_kid_code", { p_kid: id, p_code: v })); await loadAll(); }, myKid() ? "Je code is nu " + v : `De code van ${k?.name || "dit kind"} is nu ${v}`); break; }
     case "new-kid-code":
       if (S.confirmKidCode !== id) { S.confirmKidCode = id; render(); break; }
       S.confirmKidCode = null;
