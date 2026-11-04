@@ -458,4 +458,5 @@ grant execute on function public.create_family(text, text), public.join_family(t
   public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code(),
   public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid)
   to authenticated;
+revoke execute on function public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid) from public, anon;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger() from public, anon, authenticated;
