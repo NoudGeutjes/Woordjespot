@@ -35,7 +35,7 @@ const LANGS = {
 };
 const AVATARS = ["🦊","🦉","🐼","🐯","🐸","🦄","🐙","🚀","⚽","🏸","🎧","🌟","🐴","🐶","🐱","🎨"];
 const COLORS = 6;
-const DEFAULT_SETTINGS = { dailyCap: 150, team: { enabled: true, goal: 800, prize: "Samen naar de film", spent: 0 } };
+const DEFAULT_SETTINGS = { dailyCap: 150, goalMail: true, team: { enabled: true, goal: 800, prize: "Samen naar de film", spent: 0 } };
 const emptyProgress = () => ({ points: 0, total: 0, teamEarned: 0, bestStreak: 0, day: { d: today(), e: 0 }, words: {}, claims: [] });
 const AI_PROMPT = `Lees de woordenlijst op deze foto('s) uit een Nederlands schoolboek.
 Geef ALLE woordparen terug, één per regel, in precies deze vorm:
@@ -731,6 +731,9 @@ function viewParent() {
         <div class="grid2"><div class="field"><label class="label" for="t-prize">Samen-prijs</label><input id="t-prize" value="${esc(t.prize)}"></div>
         <div class="field"><label class="label" for="t-goal">Punten nodig (samen)</label><input id="t-goal" type="number" min="10" step="10" inputmode="numeric" value="${t.goal}"></div></div>
         <div class="row between"><p class="small muted">Nu in de pot: ${teamPot()} punten.</p><button class="btn-sm btn-danger" data-act="reset-team" ${dis}>${S.confirmTeam ? "Echt op 0?" : "Samen-pot op 0"}</button></div>
+        <h3>Mail als een doel gehaald is</h3>
+        <label class="switch"><input type="checkbox" id="g-mail" ${st.goalMail !== false ? "checked" : ""}> Mail sturen als een kind het puntendoel haalt of de samen-pot vol is</label>
+        <p class="small muted">De mail gaat naar het e-mailadres waarmee je inlogt, één keer per keer dat een pot vol raakt.</p>
         <button class="btn-primary" style="--kid:var(--accent)" data-act="save-settings" ${dis}>Opslaan</button></div>
       <div class="card stack"><h3>Pincode voor prijzen</h3>
         <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt. Na 5 foute pogingen kan er 15 minuten geen prijs geclaimd worden.</p>
@@ -838,7 +841,7 @@ function tourSteps(track) {
       v: demo(`<div class="card stack"><div class="label">Eigen code van ${esc(kname)}</div><div class="code tour-hl">${esc(code)}</div><div class="small muted">${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}#code=${esc(code)}</div></div><div class="card" style="margin-top:10px"><div class="lrow devrow"><span class="devicon">📱</span><div class="t"><b>iPhone · app op beginscherm</b><span class="small">Oefent voor ${esc(kname)}</span><span class="small muted" style="display:block">laatst gebruikt vandaag 19:42</span></div><span class="btn btn-sm btn-danger tour-hl">Ontkoppelen</span></div></div>`) },
     { t: "5. Punten en spelregels", d: `Flitsen geeft 2, Kiezen 5 (fout −1) en Typen 10 punten (bijna goed 6, fout −2). Bonussen bij Kiezen en Typen: 5 goed op rij = dubbel, eerst fout en dan 3× goed = +15. Flitsen kijkt het kind zelf na en telt daarom niet mee voor bonussen en gekende woorden. Bij Instellingen stel je het <b>dagmaximum</b> in${cap > 0 ? ` (nu ${cap})` : ""}; dat bewaakt de server, dus de datum op de telefoon verzetten helpt niet. De <b>samen-pot</b>: alle geoefende punten tellen ook voor een gezamenlijke prijs. Oefent een kind op twee toestellen, dan tellen de punten van allebei.`,
       v: demo(`<div class="card stack" style="--kid:var(--gold)"><div class="row between"><div><div class="label">Samen-pot</div><h3>${esc(st.team.prize)}</h3></div><span class="num" style="font-size:1.3rem">540<span class="muted small"> / ${st.team.goal}</span></span></div><div class="bar gold"><i style="width:${pct(540, st.team.goal)}%"></i></div></div>`) },
-    { t: "6. Prijzen geven", d: `Is een pot vol, dan ziet het kind <b>Prijs claimen</b>. Op de telefoon van het kind vul jij de <b>pincode</b> in; op jouw eigen telefoon bevestig je met één tik. De pincode wijzig je bij Instellingen. Is de pincode 5 keer fout ingevuld, dan kan er 15 minuten geen prijs geclaimd worden; zo valt de code niet te raden. Gegeven prijzen zie je terug bij het kind in Beheer.`,
+    { t: "6. Prijzen geven", d: `Is een pot vol, dan ziet het kind <b>Prijs claimen</b>. Op de telefoon van het kind vul jij de <b>pincode</b> in; op jouw eigen telefoon bevestig je met één tik. De pincode wijzig je bij Instellingen. Is de pincode 5 keer fout ingevuld, dan kan er 15 minuten geen prijs geclaimd worden; zo valt de code niet te raden. Gegeven prijzen zie je terug bij het kind in Beheer. Haalt een kind het puntendoel of is de samen-pot vol, dan krijg je meteen een <b>mailtje</b>${st.goalMail === false ? " (staat nu uit)" : ""}; dat zet je aan of uit bij Instellingen.`,
       v: demo(`<div class="modal" style="max-width:none;box-shadow:0 0 0 1px var(--line)"><h3>Prijs bevestigen</h3><p class="small muted">Papa of mama: vul de pincode in.</p><div class="pin tour-input tour-hl" style="text-align:center;letter-spacing:.4em">••••</div></div>`) },
     { t: "Klaar om te beginnen!", d: `Deze uitleg vind je altijd terug via de knop <b>?</b> bovenaan. Tik op <b>?</b> in het scherm van een kind (of op de link hieronder) voor de uitleg voor kinderen; leuk om samen door te lopen.`,
       v: demo(`<div class="tour-flow"><span class="tour-help tour-hl">?</span></div>`) },
@@ -1151,6 +1154,7 @@ $app.addEventListener("click", async e => {
     case "save-settings": {
       const g = x => document.getElementById(x), s = settings();
       s.dailyCap = Math.max(0, Math.round(+g("cap").value || 0));
+      s.goalMail = g("g-mail").checked;
       Object.assign(s.team, { enabled: g("t-on").checked, prize: g("t-prize").value.trim() || s.team.prize, goal: Math.max(10, Math.round(+g("t-goal").value || 800)) });
       const name = g("fam-name").value.trim() || S.family.name;
       await busy(async () => { must(await sb.from("families").update({ name, settings: s }).eq("id", S.family.id)); await loadAll(); }, "Opgeslagen"); break; }

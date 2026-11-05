@@ -83,6 +83,8 @@ alter table public.family_secrets add column if not exists pin_locked_until time
 
 -- gezin uitgezet door de beheerder (leeg = actief): de ouder en alle kindertelefoons kunnen dan niets meer
 alter table public.families add column if not exists disabled_at timestamptz;
+-- stand van team.spent toen de laatste "samen-pot vol"-mail ging (los van settings, zodat Opslaan in Beheer hem niet overschrijft)
+alter table public.families add column if not exists goal_mail_spent int;
 
 -- wekelijkse reservekopie per gezin (alleen leesbaar voor de beheerder, niet via de app)
 create table if not exists public.backups (
@@ -285,6 +287,7 @@ declare
   fid uuid := public.my_family(); cur public.progress; d jsonb;
   dag text := to_char(now() at time zone 'Europe/Amsterdam', 'YYYY-MM-DD');
   cap int; pts int; e int; delta int; real int; n int;
+  k public.kids; nclaims int; kid_mail boolean := false; te0 int;
 begin
   if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then
     raise exception 'Onbekend kind';
@@ -318,7 +321,31 @@ begin
     'words',      coalesce(d->'words', '{}'::jsonb) || coalesce(p_words, '{}'::jsonb));
   if length(d::text) > 300000 then raise exception 'Te veel gegevens opgeslagen'; end if;
 
+  -- doel gehaald? Eén mail per keer dat de pot vol raakt (goalMailed = aantal geclaimde prijzen op dat moment)
+  te0 := greatest(0, coalesce((cur.data->>'teamEarned')::int, 0));
+  select * into k from public.kids where id = p_kid;
+  nclaims := coalesce(jsonb_array_length(case when jsonb_typeof(d->'claims') = 'array' then d->'claims' end), 0);
+  if real > 0 and pts < k.goal and pts + real >= k.goal and coalesce((d->>'goalMailed')::int, -1) <> nclaims then
+    d := d || jsonb_build_object('goalMailed', nclaims);
+    kid_mail := true;
+  end if;
+
   update public.progress set data = d, updated_at = now() where kid_id = p_kid;
+
+  -- mailen mag het opslaan van punten nooit tegenhouden
+  begin
+  if kid_mail then
+    perform public.send_family_mail(fid, '🎉 ' || k.name || ' heeft het puntendoel gehaald!',
+      '<p><b>' || public.html_esc(k.name) || '</b> heeft <b>' || k.goal || ' punten</b> bij elkaar geoefend en heeft het doel gehaald.</p>'
+      || '<p>Prijs: <b>' || public.html_esc(k.prize) || '</b></p>'
+      || '<p>De prijs claimen gaat in Woordjespot, met de pincode.</p>');
+  end if;
+  exception when others then null;
+  end;
+  begin
+    if real > 0 then perform public.team_goal_check(fid, (d->>'teamEarned')::int - te0); end if;
+  exception when others then null;
+  end;
   return jsonb_build_object('points', d->'points', 'total', d->'total', 'teamEarned', d->'teamEarned',
     'bestStreak', d->'bestStreak', 'day', d->'day', 'rev', cur.admin_rev, 'added', real);
 end $$;
@@ -722,6 +749,65 @@ drop trigger if exists woordjespot_new_parent on public.members;
 create trigger woordjespot_new_parent after insert or update of role, family_id on public.members
   for each row execute function public.notify_new_parent();
 
+-- Mail aan de ouder(s) van een gezin (doel gehaald, samen-pot vol). Via Resend, dezelfde sleutel en afzender
+-- als de meldingen voor de beheerder. Staat de mail uit bij Beheer → Instellingen (settings.goalMail = false),
+-- of staat het gezin uit, dan gaat er niets. Een mislukte mail houdt het opslaan van punten nooit tegen.
+create or replace function public.send_family_mail(p_family uuid, p_subject text, p_html text) returns void
+language plpgsql security definer set search_path = public as $$
+declare f public.families; s public.app_settings; k text; tos jsonb; rid bigint;
+begin
+  select * into f from public.families where id = p_family;
+  if f is null or f.disabled_at is not null or coalesce((f.settings->>'goalMail')::boolean, true) = false then return; end if;
+  select coalesce(jsonb_agg(distinct u.email), '[]'::jsonb) into tos
+    from public.members m join auth.users u on u.id = m.user_id
+    where m.family_id = p_family and m.role = 'parent' and coalesce(u.email, '') <> '';
+  if jsonb_array_length(tos) = 0 then return; end if;
+  select * into s from public.app_settings where id = 1;
+  select decrypted_secret into k from vault.decrypted_secrets where name = 'resend_api_key' limit 1;
+  if coalesce(k, '') = '' then
+    insert into public.mail_log(subject, note) values ('Doelmail ' || f.name, 'Niet verstuurd: geen Resend-sleutel');
+    return;
+  end if;
+  select net.http_post(
+    url := 'https://api.resend.com/emails',
+    body := jsonb_build_object('from', coalesce(s.mail_from, 'Woordjespot <onboarding@resend.dev>'), 'to', tos, 'subject', p_subject,
+      'html', '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1d1b2e;max-width:520px">'
+        || p_html || '<p><a href="https://woordjespot.nl/" style="color:#b9561a">Open Woordjespot</a></p>'
+        || '<p style="color:#67647c;font-size:13px;margin-top:24px">Je krijgt deze mail omdat je ouder bent in het gezin '
+        || public.html_esc(f.name) || ' in Woordjespot. Geen mail meer? Zet het uit bij Beheer → Instellingen.</p></div>'),
+    headers := jsonb_build_object('Authorization', 'Bearer ' || k, 'Content-Type', 'application/json'),
+    timeout_milliseconds := 10000) into rid;
+  insert into public.mail_log(subject, request_id) values ('Doelmail ' || f.name, rid);
+exception when others then
+  begin insert into public.mail_log(subject, note) values ('Doelmail', 'Fout: ' || left(sqlerrm, 200)); exception when others then null; end;
+end $$;
+
+-- Samen-pot net vol geraakt door p_added geoefende punten? Dan één mail (goal_mail_spent = team.spent op dat moment;
+-- na het claimen of op 0 zetten verandert spent, zodat de volgende keer weer een mail gaat).
+create or replace function public.team_goal_check(p_family uuid, p_added int) returns void
+language plpgsql security definer set search_path = public as $$
+declare f public.families; earned int; spent int; goal int; names text;
+begin
+  if coalesce(p_added, 0) <= 0 then return; end if;
+  select * into f from public.families where id = p_family;
+  if f is null or coalesce((f.settings#>>'{team,enabled}')::boolean, true) = false then return; end if;
+  if (select count(*) from public.kids where family_id = p_family) < 2 then return; end if;
+  select coalesce(sum(coalesce((p.data->>'teamEarned')::int, 0)), 0) into earned
+    from public.progress p join public.kids k on k.id = p.kid_id where k.family_id = p_family;
+  spent := coalesce((f.settings#>>'{team,spent}')::int, 0);
+  goal  := coalesce((f.settings#>>'{team,goal}')::int, 800);
+  if not (earned - p_added - spent < goal and earned - spent >= goal) then return; end if;
+  -- vastzetten en opnieuw kijken, zodat twee kinderen die tegelijk oefenen niet twee mails geven
+  select * into f from public.families where id = p_family for update;
+  if f.goal_mail_spent is not distinct from spent then return; end if;
+  update public.families set goal_mail_spent = spent where id = p_family;
+  select string_agg(public.html_esc(name), ', ' order by sort, created_at) into names from public.kids where family_id = p_family;
+  perform public.send_family_mail(p_family, '🎉 De samen-pot is vol!',
+    '<p>Samen hebben jullie <b>' || goal || ' punten</b> geoefend: de samen-pot is vol (' || names || ').</p>'
+    || '<p>Samen-prijs: <b>' || public.html_esc(coalesce(f.settings#>>'{team,prize}', 'de samen-prijs')) || '</b></p>'
+    || '<p>De samen-prijs claimen gaat in Woordjespot, met de pincode.</p>');
+end $$;
+
 -- Overzicht voor de beheerpagina: alle ouderaccounts, gezinnen en de laatste meldingen
 create or replace function public.admin_overview() returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -830,4 +916,5 @@ grant execute on function public.create_family(text, text), public.join_family(t
 grant execute on function public.ping() to anon;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger(),
   public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups(),
-  public.send_mail(text, text), public.notify_new_user(), public.notify_new_parent() from public, anon, authenticated;
+  public.send_mail(text, text), public.notify_new_user(), public.notify_new_parent(),
+  public.send_family_mail(uuid, text, text), public.team_goal_check(uuid, int) from public, anon, authenticated;
