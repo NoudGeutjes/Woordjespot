@@ -281,12 +281,15 @@ end $$;
 -- De telefoon stuurt alleen wat er sinds de vorige keer bij of af is gegaan (p_delta, over p_n antwoorden)
 -- en de woorden die veranderd zijn. De server telt op, zodat twee toestellen elkaars punten niet
 -- overschrijven, en de server bewaakt het dagmaximum (datum volgens Nederlandse tijd).
-create or replace function public.save_answers(p_kid uuid, p_delta int, p_n int, p_words jsonb, p_best int) returns jsonb
+-- Sinds versie 23 ook de oefentijd (p_secs, hooguit 90 seconden per antwoord): totaal in data.time,
+-- per dag in data.timeDays (de laatste 35 dagen), te zien bij Beheer → Kinderen.
+drop function if exists public.save_answers(uuid, int, int, jsonb, int);
+create or replace function public.save_answers(p_kid uuid, p_delta int, p_n int, p_words jsonb, p_best int, p_secs int default 0) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   fid uuid := public.my_family(); cur public.progress; d jsonb;
   dag text := to_char(now() at time zone 'Europe/Amsterdam', 'YYYY-MM-DD');
-  cap int; pts int; e int; delta int; real int; n int;
+  cap int; pts int; e int; delta int; real int; n int; secs int; days jsonb;
   k public.kids; nclaims int; kid_mail boolean := false; te0 int;
 begin
   if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then
@@ -299,6 +302,7 @@ begin
   -- per antwoord hooguit 35 punten erbij (Typen 10, dubbel 20, +15 bonus) en 2 eraf
   n := least(greatest(coalesce(p_n, 1), 1), 50);
   delta := greatest(least(coalesce(p_delta, 0), 35 * n), -2 * n);
+  secs := greatest(0, least(coalesce(p_secs, 0), 90 * n));
 
   insert into public.progress(kid_id, family_id, data) values (p_kid, fid, '{}') on conflict (kid_id) do nothing;
   select * into cur from public.progress where kid_id = p_kid for update;
@@ -311,6 +315,11 @@ begin
   real := greatest(-pts, delta);
   -- netto dagteller: punten die eraf gaan, mag je dezelfde dag terugverdienen
   e := greatest(0, e + real);
+  -- oefentijd per dag, alleen de laatste 35 dagen bewaren
+  select coalesce(jsonb_object_agg(key, value), '{}'::jsonb) into days
+    from jsonb_each(case when jsonb_typeof(d->'timeDays') = 'object' then d->'timeDays' else '{}'::jsonb end)
+    where key > to_char((now() at time zone 'Europe/Amsterdam')::date - 35, 'YYYY-MM-DD');
+  days := days || jsonb_build_object(dag, coalesce((days->>dag)::int, 0) + secs);
 
   d := d || jsonb_build_object(
     'points',     pts + real,
@@ -318,6 +327,8 @@ begin
     'teamEarned', greatest(0, coalesce((d->>'teamEarned')::int, 0) + real),
     'bestStreak', greatest(coalesce((d->>'bestStreak')::int, 0), least(coalesce(p_best, 0), 1000)),
     'day',        jsonb_build_object('d', dag, 'e', e),
+    'time',       coalesce((d->>'time')::int, 0) + secs,
+    'timeDays',   days,
     'words',      coalesce(d->'words', '{}'::jsonb) || coalesce(p_words, '{}'::jsonb));
   if length(d::text) > 300000 then raise exception 'Te veel gegevens opgeslagen'; end if;
 
@@ -347,7 +358,7 @@ begin
   exception when others then null;
   end;
   return jsonb_build_object('points', d->'points', 'total', d->'total', 'teamEarned', d->'teamEarned',
-    'bestStreak', d->'bestStreak', 'day', d->'day', 'rev', cur.admin_rev, 'added', real);
+    'bestStreak', d->'bestStreak', 'day', d->'day', 'time', d->'time', 'timeDays', d->'timeDays', 'rev', cur.admin_rev, 'added', real);
 end $$;
 
 -- Oude manier van opslaan (app tot en met versie 14): wordt omgezet naar save_answers,
@@ -829,6 +840,11 @@ begin
         'words',   (select coalesce(sum(jsonb_array_length(l.words)), 0) from public.lists l where l.family_id = f.id),
         'phones',  (select count(*) from public.members m where m.family_id = f.id and m.role in ('device','kid')),
         'points',  (select coalesce(sum((p.data->>'total')::numeric), 0) from public.progress p where p.family_id = f.id),
+        -- oefentijd in seconden (sinds versie 23): totaal en de laatste 7 dagen (vandaag meegeteld)
+        'time',    (select coalesce(sum((p.data->>'time')::numeric), 0) from public.progress p where p.family_id = f.id),
+        'time7',   (select coalesce(sum(t.value::numeric), 0) from public.progress p,
+                      jsonb_each_text(case when jsonb_typeof(p.data->'timeDays') = 'object' then p.data->'timeDays' else '{}'::jsonb end) t
+                    where p.family_id = f.id and t.key > to_char((now() at time zone 'Europe/Amsterdam')::date - 7, 'YYYY-MM-DD')),
         'active',  greatest((select max(p.updated_at) from public.progress p where p.family_id = f.id),
                             (select max(m.last_seen) from public.members m where m.family_id = f.id)))
         order by f.created_at desc)
@@ -904,7 +920,7 @@ do $$ declare f record; begin
   end loop;
 end $$;
 grant execute on function public.create_family(text, text), public.join_family(text), public.save_progress(uuid, jsonb, int),
-  public.save_answers(uuid, int, int, jsonb, int), public.parent_points(uuid, text, int),
+  public.save_answers(uuid, int, int, jsonb, int, int), public.parent_points(uuid, text, int),
   public.parent_set_progress(uuid, jsonb), public.claim_prize(uuid, text), public.claim_team(text), public.reset_team(),
   public.set_pin(text), public.set_kid_photo(uuid, text), public.new_codes(), public.set_join_code(text), public.my_family(), public.is_parent(),
   public.my_kid(), public.family_codes(), public.new_kid_code(uuid), public.set_kid_code(uuid, text), public.my_kid_code(),

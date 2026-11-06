@@ -207,11 +207,12 @@ async function route() {
    het dagmaximum. Zo overschrijven twee toestellen van hetzelfde kind elkaars punten niet.
    Wat nog niet verstuurd is, staat in `pend` (ook in localStorage, voor als de app dichtgaat). */
 const saving = {}, again = {};
-const pend = lsGet("wp-pend") || {};   // kid -> { delta, n, dayE, words: {key: state} }
+const pend = lsGet("wp-pend") || {};   // kid -> { delta, n, dayE, secs, days: {datum: sec}, words: {key: state} }
 const savePend = () => lsSet("wp-pend", pend);
-function addPending(kid, delta, dayE, key, st) {
+function addPending(kid, delta, dayE, key, st, secs) {
   const q = (pend[kid] ||= { delta: 0, n: 0, dayE: 0, words: {} });
   q.delta += delta; q.n++; q.dayE += dayE;
+  if (secs > 0) { q.secs = (q.secs || 0) + secs; (q.days ||= {})[today()] = (q.days[today()] || 0) + secs; }
   if (key) q.words[key] = clone(st);
   savePend();
 }
@@ -223,6 +224,11 @@ function withPending(kid, data) {
   data.teamEarned = Math.max(0, (data.teamEarned || 0) + q.delta);
   if (data.day?.d === today()) data.day = { d: data.day.d, e: Math.max(0, (data.day.e || 0) + q.dayE) };
   data.words = Object.assign({}, data.words || {}, q.words);
+  if (q.secs) {
+    data.time = (data.time || 0) + q.secs;
+    const days = data.timeDays = Object.assign({}, data.timeDays || {});
+    for (const [d, v] of Object.entries(q.days || {})) days[d] = (days[d] || 0) + v;
+  }
   return data;
 }
 function saveProgress(kid) {
@@ -236,10 +242,11 @@ function saveProgress(kid) {
       if (!q?.n) break;
       delete pend[kid]; savePend();
       try {
-        const { data, error } = await sb.rpc("save_answers", { p_kid: kid, p_delta: q.delta, p_n: q.n, p_words: q.words, p_best: prog(kid).bestStreak || 0 });
+        const { data, error } = await sb.rpc("save_answers", { p_kid: kid, p_delta: q.delta, p_n: q.n, p_words: q.words, p_best: prog(kid).bestStreak || 0, p_secs: Math.round(q.secs || 0) });
         if (error) throw error;
         const P = S.progress[kid] ||= { data: emptyProgress(), rev: 0 };
         Object.assign(P.data, { points: data.points, total: data.total, teamEarned: data.teamEarned, bestStreak: data.bestStreak, day: data.day });
+        if (data.time != null) Object.assign(P.data, { time: data.time, timeDays: data.timeDays || {} });
         withPending(kid, P.data);   // antwoorden die intussen gegeven zijn
         if ((data.rev || 0) > P.rev) {
           P.rev = data.rev || 0;
@@ -251,7 +258,11 @@ function saveProgress(kid) {
         if (/Onbekend kind|alleen voor jezelf/.test(String(e?.message || ""))) { tries = 0; continue; }  // kind bestaat niet meer: weggooien
         // terugzetten, met de nieuwere antwoorden voorrang
         const n = pend[kid];
-        pend[kid] = n ? { delta: q.delta + n.delta, n: q.n + n.n, dayE: q.dayE + n.dayE, words: Object.assign(q.words, n.words) } : q;
+        if (n) {
+          const days = Object.assign({}, q.days || {});
+          for (const [d, v] of Object.entries(n.days || {})) days[d] = (days[d] || 0) + v;
+          pend[kid] = { delta: q.delta + n.delta, n: q.n + n.n, dayE: q.dayE + n.dayE, secs: (q.secs || 0) + (n.secs || 0), days, words: Object.assign(q.words, n.words) };
+        } else pend[kid] = q;
         savePend();
         tries++;
         if (tries <= 3) { again[kid] = true; await sleep(1500 * tries); }
@@ -490,7 +501,7 @@ function startPractice() {
   if (!queue.length) { toast("Deze lijst heeft nog geen woorden"); return; }
   let mode = S.sel.mode;
   if (mode === "mc" && all.length < 4) { mode = "type"; toast("Te weinig woorden om te kiezen, we gaan typen"); }
-  S.practice = { lang: S.sel.lang, mode, all, queue, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false };
+  S.practice = { lang: S.sel.lang, mode, all, queue, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now() };
   prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
 }
 function cur() { const P = S.practice, q = P.queue[P.i]; return { q, prompt: q.dir === "nl2vt" ? q.w.nl : q.w.vt, answer: q.dir === "nl2vt" ? q.w.vt : q.w.nl }; }
@@ -512,6 +523,9 @@ function prepQ() {
   }
 }
 const BASE = { flash: { good: 2, bad: 0 }, mc: { good: 5, bad: -1 }, type: { good: 10, near: 6, bad: -2 } };
+// Oefentijd: de tijd sinds het vorige antwoord (of de start), hooguit 90 seconden per antwoord,
+// zodat een telefoon die openstaat terwijl het kind iets anders doet niet meetelt.
+const MAX_SECS = 90;
 function award(result) {
   const P = S.practice, kid = S.kidId, p = prog(kid), { q } = cur();
   const key = wkey(q.w, P.lang), st = (p.words[key] ||= { s: 0, c: 0, w: 0 });
@@ -554,7 +568,10 @@ function award(result) {
   p.teamEarned = Math.max(0, (p.teamEarned || 0) + real);
   p.bestStreak = Math.max(p.bestStreak || 0, P.best);
   P.pts += real;
-  addPending(kid, real, p.day.e - dayBefore, key, st);
+  const now = Date.now(), secs = Math.round(Math.min(MAX_SECS, Math.max(0, (now - (P.last || now)) / 1000))); P.last = now;
+  p.time = (p.time || 0) + secs;
+  (p.timeDays ||= {})[today()] = (p.timeDays[today()] || 0) + secs;
+  addPending(kid, real, p.day.e - dayBefore, key, st, secs);
   saveProgress(kid);
   return { delta: real, notes };
 }
@@ -684,6 +701,7 @@ function viewParent() {
       const k = kidEdit(k0), p = prog(k.id);
       return `<div class="card stack" ${kidStyle(k)}>
         <div class="row between"><div class="row">${avatarHtml(k, 40)}<h3>${esc(k.name)}</h3></div><span class="num">${p.points} pt</span></div>
+        ${timeHtml(p)}
         <div class="grid2">
           <div class="field"><label class="label" for="n-${k.id}">Naam</label><input id="n-${k.id}" value="${esc(k.name)}" maxlength="30"></div>
           <div class="field"><label class="label" for="g-${k.id}">Punten nodig</label><input id="g-${k.id}" type="number" min="10" step="10" inputmode="numeric" value="${k.goal}"></div>
@@ -752,6 +770,24 @@ function viewParent() {
   return `<div style="--kid:var(--accent)">` + topBar("Beheer", "home") + `<div class="stack-lg">
     <div class="ptabs">${tabs.map(([t, n]) => `<button class="btn-sm" data-act="ptab" data-v="${t}" aria-pressed="${S.parentTab === t}">${n}</button>`).join("")}</div>
     ${body}</div></div>`;
+}
+
+/* ---------- oefentijd (Beheer → Kinderen) ---------- */
+function fmtDur(secs) {
+  const m = Math.round((secs || 0) / 60);
+  if (m < 60) return m + " min";
+  return Math.floor(m / 60) + " u" + (m % 60 ? " " + (m % 60) + " min" : "");
+}
+const dayKey = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+function timeHtml(p) {
+  const days = p.timeDays || {}, now = new Date(), last7 = [];
+  for (let i = 6; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i); last7.push({ d, s: days[dayKey(d)] || 0 }); }
+  const week = last7.reduce((a, x) => a + x.s, 0), max = Math.max(...last7.map(x => x.s), 1);
+  const names = ["zo", "ma", "di", "wo", "do", "vr", "za"];
+  return `<div class="stack" style="gap:6px"><span class="label">Oefentijd</span>
+    <div class="timestats small"><span>Vandaag <b>${fmtDur(last7[6].s)}</b></span><span>Laatste 7 dagen <b>${fmtDur(week)}</b></span><span>Totaal <b>${fmtDur(p.time)}</b></span></div>
+    <div class="timebars" role="img" aria-label="Oefentijd per dag, laatste 7 dagen">${last7.map((x, i) => `<div class="tb" title="${names[x.d.getDay()]}: ${fmtDur(x.s)}"><span class="tb-v small">${x.s >= 30 ? Math.round(x.s / 60) : ""}</span><span class="tb-bar" style="height:${x.s ? Math.max(4, Math.round(x.s / max * 44)) : 2}px"></span><span class="tb-d small muted">${i === 6 ? "nu" : names[x.d.getDay()]}</span></div>`).join("")}</div>
+    <p class="small muted" style="margin:0">Minuten per dag. Pauzes tellen niet mee (hooguit anderhalve minuut per woord). Bijgehouden sinds 6 november 2026.</p></div>`;
 }
 
 function openEdit(id, imp) {
@@ -839,7 +875,7 @@ function tourSteps(track) {
   return [
     { t: "Welkom bij Woordjespot", d: `Jij beheert alles als ouder: kinderen, prijzen, woordenlijsten en instellingen. Kinderen hebben <b>geen account</b> nodig; ze doen mee met een eigen code (of de gezinscode). Deze uitleg loopt in een paar stappen alles met je door.`,
       v: demo(`<div class="tour-flow"><div class="card"><span class="tour-big">🧑</span><b>Ouder</b><span class="small muted">account + Beheer</span></div><span class="tour-arrow">→</span><div class="card"><span class="tour-big">📱</span><b>Kind</b><span class="small muted">eigen code</span></div></div>`) },
-    { t: "1. Kinderen toevoegen", d: `Ga naar <b>Beheer → Kinderen</b> en tik op <b>+ Kind toevoegen</b>. Vul per kind in: naam, hoeveel punten nodig zijn, de prijs, de vakken, een kleur en een plaatje. Vergeet niet op <b>Opslaan</b> te tikken; zolang dat nog moet, staat er "Nog niet opgeslagen". Hier kun je ook punten bijgeven of afhalen; dat telt niet mee voor de samen-pot.`,
+    { t: "1. Kinderen toevoegen", d: `Ga naar <b>Beheer → Kinderen</b> en tik op <b>+ Kind toevoegen</b>. Vul per kind in: naam, hoeveel punten nodig zijn, de prijs, de vakken, een kleur en een plaatje. Vergeet niet op <b>Opslaan</b> te tikken; zolang dat nog moet, staat er "Nog niet opgeslagen". Hier kun je ook punten bijgeven of afhalen; dat telt niet mee voor de samen-pot. Bovenaan elk kind zie je de <b>oefentijd</b>: vandaag, de laatste 7 dagen en in totaal.`,
       v: demo(`<div class="card stack"><div class="grid2"><div class="field"><span class="label">Naam</span><div class="tour-input">Sam</div></div><div class="field"><span class="label">Punten nodig</span><div class="tour-input">500</div></div></div><div class="field"><span class="label">Prijs</span><div class="tour-input">Een nieuw spelletje</div></div><span class="btn btn-primary tour-hl" style="text-align:center">Opslaan</span></div>`) },
     { t: "2. Woordenlijsten maken", d: `<b>Beheer → Woordenlijsten → + Nieuwe lijst</b>. Kies het vak en voor wie de lijst is. Vul de woordjes op een van deze manieren in:<br>📷 <b>Woordjes-scanner</b>: foto maken, de scanner zet de lijst klaar.<br>📋 <b>Plakken</b>: één paar per regel, Nederlands links: <i>de hond = le chien</i>.<br>✏️ <b>Zelf typen</b> in de tabel.`,
       v: demo(`<div class="card stack"><span class="btn btn-primary scanbtn tour-hl" style="text-align:center">📷 Open de woordjes-scanner</span><div class="tour-input" style="white-space:pre-line;min-height:0">de hond = le chien\nmeedoen; deelnemen = participer\ndansen (zij danst) = danser (elle danse)</div></div>`) },

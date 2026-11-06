@@ -223,3 +223,10 @@ details summary{cursor:pointer;font-weight:700}
 .devrow .devicon{font-size:1.5rem;line-height:1.2}
 .devrow .t .small{display:block}
 .devrow details{margin-top:4px}
+/* oefentijd bij Beheer → Kinderen */
+.timestats{display:flex;flex-wrap:wrap;gap:4px 16px}
+.timebars{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;align-items:end;height:84px;padding:4px 0}
+.tb{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:3px;height:100%}
+.tb-bar{display:block;width:70%;max-width:28px;background:var(--kid);border-radius:6px 6px 2px 2px}
+.tb-v{font-variant-numeric:tabular-nums;font-weight:700;line-height:1;min-height:1em}
+.tb-d{line-height:1}
