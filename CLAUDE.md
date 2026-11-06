@@ -26,7 +26,7 @@
 
 ## Testomgeving (sinds versie 26)
 - https://test.woordjespot.nl = repository `NoudGeutjes/woordjespot-test` + Supabase-project `woordjespot-test` (eigen geheim `SUPABASE_DB_URL`).
-- Dezelfde code: `TEST_SITE` in `app.js` en `beheer/index.html` kiest de database op basis van het adres.
+- Dezelfde code: `TEST_SITE` in `js/basis.js` en `beheer/index.html` kiest de database op basis van het adres.
 - Grotere wijzigingen eerst daar bouwen en proberen, dan naar `Woordjespot`. Verschillen tussen de repositories: alleen `CNAME`, `robots.txt`, `sitemap.xml` (niet in test) en `README.md`.
 - Na een push naar `Woordjespot` de test-repository weer gelijk zetten (en andersom).
 
