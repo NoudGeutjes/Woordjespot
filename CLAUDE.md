@@ -23,3 +23,9 @@
 - Mail aan ouders als een kind het puntendoel haalt of de samen-pot vol raakt: vanuit `save_answers` → `send_family_mail` / `team_goal_check` (zelfde Resend-sleutel en afzender). Eén mail per keer dat een pot vol raakt (`progress.data.goalMailed`, `families.goal_mail_spent`); punten die een ouder geeft, sturen geen mail. Uit te zetten per gezin bij Beheer → Instellingen (`settings.goalMail`).
 - Opmaak van de mails die ouders krijgen (bevestigen, wachtwoord): `supabase/mails/`, te plakken in Supabase → Authentication → Emails → Templates.
 - Geen e-mailadressen in de code zetten: de repository is openbaar.
+
+## Testomgeving (sinds versie 26)
+- https://test.woordjespot.nl = repository `NoudGeutjes/woordjespot-test` + Supabase-project `woordjespot-test` (eigen geheim `SUPABASE_DB_URL`).
+- Dezelfde code: `TEST_SITE` in `app.js` en `beheer/index.html` kiest de database op basis van het adres.
+- Grotere wijzigingen eerst daar bouwen en proberen, dan naar `Woordjespot`. Verschillen tussen de repositories: alleen `CNAME`, `robots.txt`, `sitemap.xml` (niet in test) en `README.md`.
+- Na een push naar `Woordjespot` de test-repository weer gelijk zetten (en andersom).
