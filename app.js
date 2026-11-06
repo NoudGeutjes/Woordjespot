@@ -322,14 +322,14 @@ function viewWelcome() {
     <div class="welcome-hero">${brandMark()}<h1>Woordjespot</h1><p class="lead">Oefen precies de woordjes van je toets.</p><p class="muted">Neem de woordenlijst van school in een paar tellen over en oefen precies wat je moet kennen. Voor Frans, Duits, Engels en meer.</p></div>
     <button class="btn-primary btn-block" style="--kid:var(--accent);min-height:56px;font-size:1.1rem" data-act="go-join">Ik heb een code</button>
     <button class="btn-block" data-act="go-auth">Ik ben ouder</button>
-    <p class="small muted" style="text-align:center">Kinderen hebben geen account nodig. Papa of mama maakt het gezin aan en geeft je een code. Twee ouders gebruiken samen hetzelfde account.</p>
+    <p class="small muted" style="text-align:center">Een ouder maakt het gezin aan en geeft elk kind een eigen code. Kinderen hebben dus geen account nodig.</p>
     <button class="linkbtn" style="align-self:center" data-act="tour-open" data-v="parent">Hoe werkt Woordjespot? Bekijk de uitleg</button>
     <section class="card welcome-feats" aria-labelledby="wf-h">
       <h2 id="wf-h">Zo werkt het</h2>
       <ul>
         <li><b>Je eigen woordjes, in een paar tellen.</b> Typ of plak de lijst uit je boek of van de juf of meester, één woord met vertaling per regel. Geen kant-en-klare lijsten die net niet kloppen met wat je moet leren.</li>
         <li><b>Oefenen zoals jij wilt.</b> Met flitskaarten, kiezen of typen, van Nederlands naar de vreemde taal, andersom of door elkaar. Een vergeten accent of lidwoord telt als bijna goed.</li>
-        <li><b>Sparen voor een prijs.</b> Elk goed antwoord levert punten op voor je spaarpot. Is de pot vol, dan krijg je de prijs die papa of mama heeft gekozen. Samen sparen voor een gezinsuitje kan ook.</li>
+        <li><b>Sparen voor een prijs.</b> Elk goed antwoord levert punten op voor je spaarpot. Is de pot vol, dan krijg je de prijs die je ouder heeft gekozen. Samen sparen voor een gezinsuitje kan ook.</li>
       </ul>
     </section>
   </div>`;
