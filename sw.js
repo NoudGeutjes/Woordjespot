@@ -1,7 +1,7 @@
 /* Woordjespot service worker: app werkt als 'echte' app op het beginscherm.
    Altijd eerst het netwerk (zodat updates direct binnenkomen), cache alleen als reserve. */
-const CACHE = "woordjespot-v26";
-const SHELL = ["./", "index.html", "app.css?v=26", "app.js?v=26", "vendor/supabase.js", "manifest.webmanifest", "icons/icon-192.png"];
+const CACHE = "woordjespot-v27";
+const SHELL = ["./", "index.html", "app.css?v=27", "js/basis.js?v=27", "js/uitleg.js?v=27", "js/schermen.js?v=27", "js/oefenen.js?v=27", "js/beheer.js?v=27", "js/acties.js?v=27", "app.js?v=27", "vendor/supabase.js", "manifest.webmanifest", "icons/icon-192.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", e => {

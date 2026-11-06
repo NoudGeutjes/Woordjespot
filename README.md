@@ -3,7 +3,7 @@
 Woordjes oefenen met punten, een spaarpot, prijzen en een samen-pot.
 Mobiele web-app (PWA) op https://woordjespot.nl, gehost via GitHub Pages.
 
-- `index.html`, `app.js`, `app.css` – de app (geen build-stap)
+- `index.html`, `app.js`, `js/`, `app.css` – de app (geen build-stap; zie CLAUDE.md voor wat waar staat)
 - `vendor/supabase.js` – Supabase-bibliotheek (v2.117.3)
 - `supabase/schema.sql` – database-opzet: draai in Supabase → SQL Editor
 - `sw.js`, `manifest.webmanifest`, `icons/` – installeerbaar op het beginscherm

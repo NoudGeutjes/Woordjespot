@@ -4,9 +4,9 @@
 1. Werk in deze repository en test de logica.
 2. **Werk de uitleg-wizard bij** als de wijziging iets verandert aan wat gebruikers zien of hoe het werkt
    (punten, bonussen, nakijken, oefenvormen, schermen, knoppen, namen van menu's, codes, prijzen, instellingen).
-   - De wizard staat in `app.js` onder "uitleg-wizard (rondleiding)": `tourSteps("kid")` voor kinderen, `tourSteps("parent")` voor ouders.
+   - De wizard staat in `js/uitleg.js`: `tourSteps("kid")` voor kinderen, `tourSteps("parent")` voor ouders.
    - Pas de tekst (`d`), de titel (`t`) en het voorbeeldscherm (`v`) aan, of voeg een stap toe als er een nieuwe functie bij komt.
-   - Getallen in de uitleg moeten kloppen met de code (bijv. `BASE` voor punten, `award()` voor bonussen, `check()` voor nakijken).
+   - Getallen in de uitleg moeten kloppen met de code (bijv. `BASE` voor punten, `award()` voor bonussen, `check()` voor nakijken; alle drie in `js/oefenen.js`).
    - Gebruik in voorbeelden neutrale namen (zoals "Sam"), geen echte namen van kinderen.
    - Moet iedereen de nieuwe uitleg zien? Verhoog dan de sleutel in `TOUR_SEEN` (bijv. `"wp-tour2-"`), dan opent de wizard op elke telefoon opnieuw.
    - Noem in je samenvatting aan Noud wat er in de wizard is veranderd (of waarom dat niet nodig was).
@@ -29,3 +29,14 @@
 - Dezelfde code: `TEST_SITE` in `app.js` en `beheer/index.html` kiest de database op basis van het adres.
 - Grotere wijzigingen eerst daar bouwen en proberen, dan naar `Woordjespot`. Verschillen tussen de repositories: alleen `CNAME`, `robots.txt`, `sitemap.xml` (niet in test) en `README.md`.
 - Na een push naar `Woordjespot` de test-repository weer gelijk zetten (en andersom).
+
+## Waar staat wat (sinds versie 27)
+De app-code is verdeeld over gewone scripts (geen modules, geen build-stap) die samen dezelfde namen delen. Volgorde in `index.html`:
+- `js/basis.js` – instellingen (Supabase, `TEST_SITE`), hulpfuncties, toestand `S`, gegevens laden, punten opslaan, schermhulpjes
+- `js/uitleg.js` – uitleg-wizard (`tourSteps`, `TOUR_SEEN`)
+- `js/schermen.js` – welkom, inloggen, aansluiten, home, kind, vensters, `render()`, prijzen, foto, confetti
+- `js/oefenen.js` – nakijken (`check`), vragen, punten en bonussen (`BASE`, `award`), oefen- en eindscherm
+- `js/beheer.js` – Beheer (kinderen, codes, telefoons, oefentijd, lijsten, plakken)
+- `js/acties.js` – alle klikken en formulieren
+- `app.js` – nieuwe versie herkennen (`checkVersion`) en de app starten; moet als laatste en moet `app.js` heten
+Regels: code die direct bij het laden draait mag alleen namen uit hetzelfde of een eerder bestand gebruiken (binnen functies maakt de volgorde niet uit). Geen namen gebruiken die de browser al heeft (zoals `open`, `close`, `name`, `top`, `status`). Een nieuw bestand ook in `index.html` en in `SHELL` in `sw.js` zetten, en alle `?v=` samen ophogen.
