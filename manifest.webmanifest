@@ -1,7 +1,7 @@
 {
   "name": "Woordjespot",
   "short_name": "Woordjespot",
-  "description": "Woordjes oefenen met punten, een spaarpot en een prijs.",
+  "description": "Zet zelf snel de woordjes van school erin en oefen precies wat je moet leren.",
   "lang": "nl",
   "start_url": "./",
   "scope": "./",

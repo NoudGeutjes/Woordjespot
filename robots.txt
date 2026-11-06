@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://woordjespot.nl/sitemap.xml
