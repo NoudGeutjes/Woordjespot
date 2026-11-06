@@ -20,6 +20,20 @@ jobs:
         env:
           DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
+          # spaties, enters en aanhalingstekens rond het geheim weghalen
+          DB_URL="$(printf '%s' "$DB_URL" | tr -d '\r\n' | sed -e 's/^[[:space:]"'"'"']*//' -e 's/[[:space:]"'"'"']*$//')"
           if [ -z "$DB_URL" ]; then echo "::error::Geheim SUPABASE_DB_URL ontbreekt"; exit 1; fi
+          case "$DB_URL" in
+            postgres://*|postgresql://*) ;;
+            *)
+              # Alleen het wachtwoord ingevuld? In de test-repository de verbindingsregel zelf maken.
+              if [[ "${GITHUB_REPOSITORY,,}" == */woordjespot-test ]]; then
+                PW="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$DB_URL")"
+                DB_URL="postgresql://postgres.frjemnjsljntitcvyxaj:${PW}@aws-0-eu-central-2.pooler.supabase.com:5432/postgres"
+                echo "Geheim bevat alleen het wachtwoord; verbindingsregel voor de testdatabase gemaakt"
+              else
+                echo "::error::SUPABASE_DB_URL moet beginnen met postgresql:// (Supabase → Connect → Session pooler, met het wachtwoord ingevuld)"; exit 1
+              fi ;;
+          esac
           psql "$DB_URL" -v ON_ERROR_STOP=1 -1 -q -f supabase/schema.sql
           echo "Database bijgewerkt"

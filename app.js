@@ -4,8 +4,16 @@
 "use strict";
 
 const SCANNER_URL = "https://claude.ai/artifact/CMgkLGBYbyxb4yW3oWxBXK";
-const SUPABASE_URL = "https://thkcqtphzuetcysvpzyx.supabase.co";
-const SUPABASE_KEY = "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
+// Testomgeving: dezelfde code op test.woordjespot.nl gebruikt de testdatabase (Supabase-project woordjespot-test).
+const TEST_SITE = location.hostname.startsWith("test.");
+const SUPABASE_URL = TEST_SITE ? "https://frjemnjsljntitcvyxaj.supabase.co" : "https://thkcqtphzuetcysvpzyx.supabase.co";
+const SUPABASE_KEY = TEST_SITE ? "sb_publishable_srEtIcWD_D_WHuMx-DxBEg_Zyfav67w" : "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
+if (TEST_SITE) {  // duidelijk laten zien dat dit de testversie is, en niet in Google
+  const m = document.createElement("meta"); m.name = "robots"; m.content = "noindex, nofollow"; document.head.appendChild(m);
+  document.title = "TEST – " + document.title;
+  const b = document.createElement("div"); b.className = "testbanner"; b.textContent = "Testversie · punten en lijsten hier zijn niet echt";
+  document.body.prepend(b);
+}
 const SITE = location.origin + location.pathname.replace(/index\.html$/, "");
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {

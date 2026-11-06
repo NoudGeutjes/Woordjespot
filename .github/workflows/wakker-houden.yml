@@ -13,6 +13,10 @@ jobs:
     steps:
       - name: Database aanroepen
         run: |
-          curl -fsS -X POST "https://thkcqtphzuetcysvpzyx.supabase.co/rest/v1/rpc/ping" \
-            -H "apikey: sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l" \
-            -H "Content-Type: application/json" -d '{}'
+          # In de test-repository (woordjespot-test) de testdatabase, anders de echte
+          if [[ "${GITHUB_REPOSITORY,,}" == */woordjespot-test ]]; then
+            URL="https://frjemnjsljntitcvyxaj.supabase.co"; KEY="sb_publishable_srEtIcWD_D_WHuMx-DxBEg_Zyfav67w"
+          else
+            URL="https://thkcqtphzuetcysvpzyx.supabase.co"; KEY="sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l"
+          fi
+          curl -fsS -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}'

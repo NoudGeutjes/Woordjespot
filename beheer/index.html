@@ -53,8 +53,10 @@
 <script>
 (() => {
 "use strict";
-const SUPABASE_URL = "https://thkcqtphzuetcysvpzyx.supabase.co";
-const SUPABASE_KEY = "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
+const TEST_SITE = location.hostname.startsWith("test.");  // test.woordjespot.nl gebruikt de testdatabase
+const SUPABASE_URL = TEST_SITE ? "https://frjemnjsljntitcvyxaj.supabase.co" : "https://thkcqtphzuetcysvpzyx.supabase.co";
+const SUPABASE_KEY = TEST_SITE ? "sb_publishable_srEtIcWD_D_WHuMx-DxBEg_Zyfav67w" : "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
+if (TEST_SITE) document.title = "TEST – " + document.title;
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 const $app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));

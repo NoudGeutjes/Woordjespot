@@ -230,3 +230,6 @@ details summary{cursor:pointer;font-weight:700}
 .tb-bar{display:block;width:70%;max-width:28px;background:var(--kid);border-radius:6px 6px 2px 2px}
 .tb-v{font-variant-numeric:tabular-nums;font-weight:700;line-height:1;min-height:1em}
 .tb-d{line-height:1}
+
+/* balk bovenaan op de testsite (test.woordjespot.nl) */
+.testbanner { position: sticky; top: 0; z-index: 1000; background: #f59e0b; color: #111; text-align: center; font: 700 13px/1.2 system-ui, sans-serif; padding: 6px 10px; }
