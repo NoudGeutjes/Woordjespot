@@ -77,6 +77,19 @@ alter table public.members add column if not exists device_name text;   -- bijv.
 alter table public.members add column if not exists label text;         -- naam die een ouder aan de telefoon geeft
 alter table public.members add column if not exists last_seen timestamptz;
 
+-- Geheime code per kind (sinds versie 25): 4 cijfers, het kind kiest hem zelf de eerste keer.
+-- Een telefoon of tablet met de gezinscode moet die code invullen voordat hij voor dat kind kan oefenen.
+-- Een ouder kan de code wissen (Beheer → Kinderen); dan kiest het kind een nieuwe.
+create table if not exists public.kid_pins (
+  kid_id       uuid primary key references public.kids on delete cascade,
+  family_id    uuid not null references public.families on delete cascade,
+  pin_hash     text not null,
+  fails        int not null default 0,
+  locked_until timestamptz
+);
+-- kinderen waarvoor deze telefoon (gezinscode) nu open staat, na het invullen van hun code
+alter table public.members add column if not exists unlocked uuid[] not null default '{}';
+
 -- pincode raden tegengaan: na 5 foute pogingen 15 minuten geen prijs claimen
 alter table public.family_secrets add column if not exists pin_fails int not null default 0;
 alter table public.family_secrets add column if not exists pin_locked_until timestamptz;
@@ -122,6 +135,15 @@ create or replace function public.my_kid() returns uuid
 language sql stable security definer set search_path = public as $$
   select m.kid_id from public.members m join public.families f on f.id = m.family_id
   where m.user_id = auth.uid() and f.disabled_at is null
+$$;
+
+-- Mag deze telefoon voor dit kind oefenen? Ouder: altijd. Telefoon met een (oude) eigen code: alleen dat kind.
+-- Telefoon met de gezinscode: alleen kinderen waarvan de geheime code is ingevuld (members.unlocked).
+create or replace function public.can_practice(p_kid uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.members m join public.families f on f.id = m.family_id
+                 where m.user_id = auth.uid() and f.disabled_at is null
+                   and (m.role = 'parent' or m.kid_id = p_kid or (m.role = 'device' and p_kid = any(m.unlocked))))
 $$;
 
 -- Zodat de app een nette melding kan tonen: 'disabled' als het gezin van dit account is uitgezet
@@ -184,7 +206,8 @@ alter table public.lists          enable row level security;
 alter table public.progress       enable row level security;
 alter table public.kid_codes      enable row level security;  -- geen policies: alleen via functies
 alter table public.backups        enable row level security;  -- geen policies: niet via de app
-revoke all on public.family_secrets, public.kid_codes, public.backups from anon, authenticated;
+alter table public.kid_pins       enable row level security;  -- geen policies: alleen via functies
+revoke all on public.family_secrets, public.kid_codes, public.backups, public.kid_pins from anon, authenticated;
 
 -- codes in families zijn niet rechtstreeks leesbaar (anders kan een kind de gezinscode
 -- of oudercode opzoeken); ouders halen ze op via family_codes()
@@ -253,8 +276,10 @@ begin
   return fid;
 end $$;
 
--- Telefoon van een kind sluit zich aan met een code (gezinscode of code van een kind).
+-- Telefoon van een kind sluit zich aan met de gezinscode.
 -- De oudercode is vervallen (versie 16): twee ouders gebruiken hetzelfde account.
+-- Sinds versie 25 kan aansluiten niet meer met de eigen code van een kind (kid_codes): elk kind kiest
+-- een geheime code die op het toestel wordt gevraagd. Telefoons die al met zo'n code meedoen, blijven werken.
 create or replace function public.join_family(p_code text) returns text
 language plpgsql security definer set search_path = public as $$
 declare fid uuid; kid uuid; r text; c text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
@@ -263,11 +288,7 @@ begin
   select id into fid from public.families where join_code = c;
   if fid is not null then r := 'device';
   else
-    select kc.family_id, kc.kid_id into fid, kid from public.kid_codes kc where kc.code = c;
-    if fid is not null then r := 'kid';
-    else
-      raise exception 'Deze code klopt niet';
-    end if;
+    raise exception 'Deze code klopt niet. Vul de gezinscode in.';
   end if;
   if exists (select 1 from public.families where id = fid and disabled_at is not null) then
     raise exception 'Dit gezin is uitgezet. Vraag je ouder om contact op te nemen met Woordjespot.';
@@ -296,6 +317,7 @@ begin
     raise exception 'Onbekend kind';
   end if;
   if public.my_kid() is not null and public.my_kid() <> p_kid then raise exception 'Je kunt alleen voor jezelf oefenen'; end if;
+  if not public.can_practice(p_kid) then raise exception 'Vul eerst je code in'; end if;
   if p_words is not null and (jsonb_typeof(p_words) <> 'object' or length(p_words::text) > 50000) then
     raise exception 'Ongeldige gegevens';
   end if;
@@ -452,6 +474,7 @@ begin
   select * into k from public.kids where id = p_kid and family_id = fid;
   if not found then raise exception 'Onbekend kind'; end if;
   if public.my_kid() is not null and public.my_kid() <> p_kid then raise exception 'Je kunt alleen je eigen prijs claimen'; end if;
+  if not public.can_practice(p_kid) then raise exception 'Vul eerst je code in'; end if;
   if not public.is_parent() then
     r := public.pin_try(fid, p_pin);
     if r <> 'ok' then return public.pin_error(r); end if;
@@ -513,6 +536,7 @@ begin
     raise exception 'Deze foto is te groot';
   end if;
   if public.my_kid() is not null and public.my_kid() <> p_kid then raise exception 'Je kunt alleen je eigen foto kiezen'; end if;
+  if not public.can_practice(p_kid) then raise exception 'Vul eerst je code in'; end if;
   update public.kids set photo = p_photo where id = p_kid and family_id = public.my_family();
   if not found then raise exception 'Onbekend kind'; end if;
 end $$;
@@ -592,6 +616,72 @@ language sql stable security definer set search_path = public as $$
   select code from public.kid_codes where kid_id = public.my_kid()
 $$;
 
+-- ---------- geheime code per kind (sinds versie 25) ----------
+-- Welke kinderen hebben al een code gekozen? (zodat de app weet: "kies je code" of "vul je code in")
+create or replace function public.kids_with_pin() returns uuid[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(kid_id), '{}') from public.kid_pins where family_id = public.my_family()
+$$;
+
+-- Kind tikt op de eigen naam en vult de code in (p_new = true: kiest voor het eerst een code).
+-- Geeft {ok:true} of {error:...} terug in plaats van een fout, zodat de teller van foute pogingen bewaard blijft.
+-- error 'NEW' = er is nog geen code (eerst kiezen), 'HAS' = er is al een code (invullen), 'CODE' = klopt niet.
+create or replace function public.kid_unlock(p_kid uuid, p_code text, p_new boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family(); s public.kid_pins; m public.members;
+begin
+  if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then raise exception 'Onbekend kind'; end if;
+  select * into m from public.members where user_id = auth.uid();
+  if m.role = 'parent' or m.kid_id = p_kid then return jsonb_build_object('ok', true); end if;
+  if m.kid_id is not null then raise exception 'Je kunt alleen voor jezelf oefenen'; end if;
+  if coalesce(p_code, '') !~ '^\d{4}$' then return jsonb_build_object('error', 'Een code is 4 cijfers'); end if;
+  select * into s from public.kid_pins where kid_id = p_kid for update;
+  if not found then
+    if not coalesce(p_new, false) then return jsonb_build_object('error', 'NEW'); end if;
+    insert into public.kid_pins(kid_id, family_id, pin_hash) values (p_kid, fid, extensions.crypt(p_code, extensions.gen_salt('bf')))
+      on conflict (kid_id) do nothing;
+    if not found then return jsonb_build_object('error', 'HAS'); end if;
+  else
+    if coalesce(p_new, false) then return jsonb_build_object('error', 'HAS'); end if;
+    if s.locked_until is not null and s.locked_until > now() then
+      return jsonb_build_object('error', 'Te vaak een foute code. Over ' || greatest(1, ceil(extract(epoch from s.locked_until - now()) / 60))::int || ' minuten kun je het opnieuw proberen.');
+    end if;
+    if s.pin_hash <> extensions.crypt(p_code, s.pin_hash) then
+      if s.fails + 1 >= 5 then
+        update public.kid_pins set fails = 0, locked_until = now() + interval '15 minutes' where kid_id = p_kid;
+        return jsonb_build_object('error', 'Te vaak een foute code. Over 15 minuten kun je het opnieuw proberen.');
+      end if;
+      update public.kid_pins set fails = s.fails + 1 where kid_id = p_kid;
+      return jsonb_build_object('error', 'CODE');
+    end if;
+    update public.kid_pins set fails = 0, locked_until = null where kid_id = p_kid;
+  end if;
+  update public.members set unlocked = array(select distinct x from unnest(array_append(unlocked, p_kid)) x)
+    where user_id = auth.uid();
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Kind tikt op Terug: deze telefoon staat niet meer open voor dat kind (leeg = voor niemand)
+create or replace function public.kid_lock(p_kid uuid default null) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.members set unlocked = case when p_kid is null then '{}' else array_remove(unlocked, p_kid) end
+    where user_id = auth.uid();
+end $$;
+
+-- Ouder wist de code van een kind (vergeten of uitgelekt). Het kind kiest de volgende keer een nieuwe;
+-- alle telefoons die nu voor dat kind open staan, gaan op slot.
+create or replace function public.reset_kid_pin(p_kid uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family();
+begin
+  if not public.is_parent() or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then
+    raise exception 'Alleen voor ouders';
+  end if;
+  delete from public.kid_pins where kid_id = p_kid;
+  update public.members set unlocked = array_remove(unlocked, p_kid) where family_id = fid and p_kid = any(unlocked);
+end $$;
+
 -- Telefoon meldt zich: welk toestel het is en wanneer het voor het laatst gebruikt is
 create or replace function public.hello_device(p_name text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -606,7 +696,7 @@ declare fid uuid := public.my_family();
 begin
   if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
   return coalesce((select jsonb_agg(jsonb_build_object('id', m.user_id, 'role', m.role, 'kid_id', m.kid_id, 'device', m.device_name,
-            'label', m.label, 'since', m.created_at, 'seen', m.last_seen) order by m.created_at)
+            'label', m.label, 'since', m.created_at, 'seen', m.last_seen, 'unlocked', m.unlocked) order by m.created_at)
           from public.members m where m.family_id = fid and m.role in ('device','kid')), '[]'::jsonb);
 end $$;
 
@@ -927,10 +1017,11 @@ grant execute on function public.create_family(text, text), public.join_family(t
   public.hello_device(text), public.family_devices(), public.set_device_label(uuid, text), public.remove_device(uuid),
   public.pin_error(text), public.ping(), public.is_admin(), public.admin_overview(),
   public.admin_set_mail(text, text, boolean, text), public.admin_test_mail(), public.my_status(),
-  public.admin_set_family_active(uuid, boolean), public.admin_delete_account(uuid)
+  public.admin_set_family_active(uuid, boolean), public.admin_delete_account(uuid),
+  public.kids_with_pin(), public.kid_unlock(uuid, text, boolean), public.kid_lock(uuid), public.reset_kid_pin(uuid)
   to authenticated;
 grant execute on function public.ping() to anon;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger(),
-  public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups(),
+  public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups(), public.can_practice(uuid),
   public.send_mail(text, text), public.notify_new_user(), public.notify_new_parent(),
   public.send_family_mail(uuid, text, text), public.team_goal_check(uuid, int) from public, anon, authenticated;
