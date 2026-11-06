@@ -169,6 +169,11 @@ img{max-width:100%}
 .code{font-family:var(--font-display);font-size:1.6rem;letter-spacing:.12em;font-weight:800}
 .welcome-hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding-block:24px 8px}
 .welcome-hero svg{width:88px;height:88px}
+.welcome-hero .lead{font-family:var(--font-display);font-weight:800;font-size:1.25rem;margin:0;text-wrap:balance}
+.welcome-hero .lead+p{margin:0}
+.welcome-feats h2{font-size:1.15rem;margin-bottom:8px}
+.welcome-feats ul{margin:0;padding-left:1.1em;display:flex;flex-direction:column;gap:10px}
+.welcome-feats li{line-height:1.45}
 .prompt-box{white-space:pre-wrap;font-size:.85rem;background:var(--soft);border-radius:10px;padding:10px;max-height:160px;overflow:auto}
 .footer{margin-top:32px;text-align:center}
 .linkbtn{background:none;color:var(--muted);text-decoration:underline;padding:4px;min-height:0;font-weight:400}
