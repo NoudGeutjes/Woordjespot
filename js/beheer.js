@@ -4,15 +4,6 @@
 "use strict";
 
 /* ---------- beheer (alleen ouders) ---------- */
-function kidCodeHtml(k, dis) {
-  if (!S.hasPin) return `<div class="small muted">Geheime code: draai eerst de nieuwe database-opzet (supabase/schema.sql).</div>`;
-  const has = S.hasPin.has(k.id);
-  return `<div class="field"><span class="label">Geheime code van ${esc(k.name)}</span>
-    <div class="row between"><span>${has ? "✓ Gekozen" : "Nog niet gekozen"}</span>${has ? `<button class="btn-sm btn-ghost" data-act="reset-kid-pin" data-id="${k.id}" ${dis}>${S.confirmKidPin === k.id ? "Echt wissen?" : "Code wissen"}</button>` : ""}</div>
-    <p class="small muted">${has
-      ? `${esc(k.name)} vult deze code (4 cijfers) in na het tikken op de eigen naam. Vergeten of weet een ander hem? Wis de code; dan kiest ${esc(k.name)} de volgende keer een nieuwe.`
-      : `${esc(k.name)} kiest zelf een code van 4 cijfers bij de eerste keer oefenen op een telefoon of tablet met de gezinscode.`}</p></div>`;
-}
 function devicesHtml(dis) {
   const n = S.deviceCount, list = S.devices;
   let rows = "";
@@ -23,9 +14,8 @@ function devicesHtml(dis) {
     const order = id => { const i = S.kids.findIndex(k => k.id === id); return i < 0 ? 999 : i; };
     rows = [...list].sort((a, b) => order(a.kid_id) - order(b.kid_id) || String(a.since).localeCompare(String(b.since))).map(d => {
       const kid = d.role === "kid" ? kidById(d.kid_id) : null;
-      const open = (d.unlocked || []).map(id => kidById(id)?.name).filter(Boolean);
       const who = d.role === "kid" ? (kid ? "Oefent alleen voor " + esc(kid.name) + " (oude eigen code)" : "Oefent voor een verwijderd kind")
-        : "Gezinscode" + (open.length ? " · nu open voor " + esc(open.join(" en ")) : " · geen kind open");
+        : "Gezinscode · voor alle kinderen";
       const icon = /computer|Mac|Chromebook/.test(d.device || "") ? "💻" : /iPad|tablet/.test(d.device || "") ? "📲" : "📱";
       const title = d.label || d.device || "Onbekend toestel";
       const sub = [d.label && d.device ? esc(d.device) : "", d.device ? "" : "nog niet geopend sinds de laatste update",
@@ -38,7 +28,7 @@ function devicesHtml(dis) {
   }
   return `<div class="card stack"><h3>Telefoons van de kinderen</h3>
     <div>${rows}</div>
-    <p class="small muted">Een ontkoppelde telefoon kan niet meer oefenen tot de gezinscode opnieuw is ingevuld. Is de gezinscode uitgelekt? Maak dan hierboven een nieuwe. Weet iemand de geheime code van een kind? Wis die bij Kinderen.</p>
+    <p class="small muted">Een ontkoppelde telefoon kan niet meer oefenen tot de gezinscode opnieuw is ingevuld. Is de gezinscode uitgelekt? Maak dan hierboven een nieuwe.</p>
     ${n > 1 ? `<button class="btn-sm btn-danger" data-act="kick-devices" ${dis}>${S.confirmKick ? "Echt allemaal ontkoppelen?" : "Alle kindertelefoons ontkoppelen"}</button>` : ""}</div>`;
 }
 function viewParent() {
@@ -66,7 +56,6 @@ function viewParent() {
           <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="50" ${dis}>+50</button>
           <button class="btn-sm btn-danger" data-act="adj-reset" data-id="${k.id}" ${dis}>Op 0</button></div>
         <p class="small muted" style="margin-top:-6px">Punten bijgeven of afhalen telt niet mee voor de samen-pot.</p>
-        ${kidCodeHtml(k, dis)}
         ${p.claims?.length ? `<div class="small"><span class="label">Gekregen prijzen</span><ul class="history">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></div>` : ""}
         ${kidDirty(k0) ? `<p class="small"><b>Nog niet opgeslagen.</b> Tik op Opslaan om de wijzigingen te bewaren.</p>` : ""}
         <div class="grid2"><button class="btn-danger" data-act="del-kid" data-id="${k.id}" ${dis}>${S.confirmDel === k.id ? "Echt verwijderen?" : "Verwijderen"}</button><button class="btn-primary" data-act="save-kid" data-id="${k.id}" ${dis}>Opslaan</button></div>
@@ -87,7 +76,7 @@ function viewParent() {
     const t = st.team;
     body = `<div class="card stack"><h3>Gezinscode voor de kinderen</h3>
         <div class="code">${esc(S.codes?.join_code || "…")}</div>
-        <p class="small muted">Met de gezinscode doet een telefoon of tablet mee en ziet hij alle kinderen. Om te oefenen tikt een kind op de eigen naam en vult het de eigen <b>geheime code</b> in (4 cijfers, de eerste keer kiest het kind die zelf). Zo kan niemand voor een ander oefenen. Met ← Terug gaat de naam weer op slot.</p>
+        <p class="small muted">Met de gezinscode doet een telefoon of tablet mee en ziet hij alle kinderen. Om te oefenen tikt een kind op de eigen naam.</p>
         <p class="small muted">Op de telefoon: open <b>${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>, tik op "Ik heb een code" en vul de code in. Of stuur deze link:</p>
         <div class="row"><input id="joinlink" readonly value="${esc(SITE + "#code=" + (S.codes?.join_code || ""))}"><button class="btn-sm" data-act="copy" data-target="joinlink">Kopieer</button></div>
         <details><summary class="small">Zelf een code kiezen</summary>

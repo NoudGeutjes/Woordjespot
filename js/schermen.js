@@ -9,7 +9,7 @@ function viewWelcome() {
     <div class="welcome-hero">${brandMark()}<h1>Woordjespot</h1><p class="lead">Oefen precies de woordjes van je toets.</p><p class="muted">Neem de woordenlijst van school in een paar tellen over en oefen precies wat je moet kennen. Voor Frans, Duits, Engels en meer.</p></div>
     <button class="btn-primary btn-block" style="--kid:var(--accent);min-height:56px;font-size:1.1rem" data-act="go-join">Ik heb een code</button>
     <button class="btn-block" data-act="go-auth">Ik ben ouder</button>
-    <p class="small muted" style="text-align:center">Een ouder maakt het gezin aan en geeft de kinderen de gezinscode. Elk kind kiest daarna zelf een geheime code, dus kinderen hebben geen account nodig.</p>
+    <p class="small muted" style="text-align:center">Een ouder maakt het gezin aan en geeft de kinderen de gezinscode. Kinderen hebben dus geen account nodig.</p>
     <button class="linkbtn" style="align-self:center" data-act="tour-open" data-v="parent">Hoe werkt Woordjespot? Bekijk de uitleg</button>
     <section class="card welcome-feats" aria-labelledby="wf-h">
       <h2 id="wf-h">Zo werkt het</h2>
@@ -23,7 +23,7 @@ function viewWelcome() {
 }
 function viewJoin() {
   return topBar("Code invullen", "welcome") + `<form class="stack-lg" data-form="join" autocomplete="off">
-    <p>Vul de gezinscode in die je van je ouder hebt gekregen. Daarna tik je op je eigen naam en vul je je eigen geheime code in.</p>
+    <p>Vul de gezinscode in die je van je ouder hebt gekregen. Daarna tik je op je eigen naam en kun je oefenen.</p>
     <input id="jcode" class="pin" style="letter-spacing:.2em;text-transform:uppercase" maxlength="10" value="${esc(S.joinCode)}" placeholder="ABC123" aria-label="Code" autocapitalize="characters">
     <button class="btn-primary btn-block" style="--kid:var(--accent)" type="submit" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : "Doe mee"}</button>
   </form>`;
@@ -64,7 +64,7 @@ function viewHome() {
         <div class="row between"><h2>${esc(k.name)}</h2><span class="small"><span class="num" style="font-size:1.25rem">${p.points}</span><span class="muted"> / ${k.goal}</span></span></div>
         <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
         <div class="row between small"><span class="muted kc-prize">🎁 ${esc(k.prize || "nog niet gekozen")}</span><span class="tags">${(k.langs || []).map(l => `<span class="tag">${esc(LANGS[l]?.code || l)}</span>`).join("")}</span></div>
-      </div>${locked ? "" : `<span class="kc-go" aria-hidden="true">${isDevice() && !isOpen(k.id) ? "🔒" : "›"}</span>`}
+      </div>${locked ? "" : `<span class="kc-go" aria-hidden="true">›</span>`}
     </${locked ? "div" : "button"}>`;
   }).join("");
   const empty = !S.kids.length ? `<div class="card stack">${isParent()
@@ -77,7 +77,7 @@ function viewHome() {
       <p class="small muted">Elk punt dat jullie verdienen, gaat ook in deze pot. Help elkaar!</p>
       ${pot >= t.goal ? `<button class="btn-primary btn-block" style="background:var(--gold);color:#1a1209" data-act="claim-team">Samen-prijs claimen!</button>` : ""}
     </div>` : "";
-  return topBar() + `<div class="stack-lg">${S.kids.length ? `<p class="muted">Wie gaat er oefenen?${isDevice() ? " Tik op je naam en vul je eigen code in." : ""}</p>` : ""}<div class="kids">${cards}</div>${empty}${team}
+  return topBar() + `<div class="stack-lg">${S.kids.length ? `<p class="muted">Wie gaat er oefenen?${isDevice() ? " Tik op je naam." : ""}</p>` : ""}<div class="kids">${cards}</div>${empty}${team}
     <div class="footer small muted">${esc(S.family?.name || "")} · ${isParent() ? "ouder" : myKid() ? "telefoon van " + esc(kidById(myKid())?.name || "een kind") : "telefoon van een kind"} · <button class="linkbtn" data-act="ask-logout">Afmelden</button></div></div>`;
 }
 
@@ -148,20 +148,6 @@ function modalHtml() {
       ${M.err ? `<p class="err">${esc(M.err)}</p>` : ""}
       <div class="grid2"><button type="button" class="btn-ghost" data-act="close-modal">Annuleer</button><button class="btn-primary" style="--kid:var(--accent)" type="submit" ${M.busy ? "disabled" : ""}>${M.busy ? "…" : "OK"}</button></div>
     </form></div>`;
-  if (M.type === "kidcode") {
-    const k = kidById(M.kid);
-    return `<div class="overlay" data-act="close-modal-bg"><form class="modal pop stack" data-form="kidcode" autocomplete="off" ${kidStyle(k)}>
-      <div class="row" style="gap:10px">${avatarHtml(k, 40)}<h3>${M.isNew ? "Kies je eigen code" : `Hoi ${esc(k?.name || "")}!`}</h3></div>
-      <p class="small muted">${M.isNew
-        ? `Kies 4 cijfers die alleen jij weet. Die vul je voortaan in als je gaat oefenen, zodat niemand anders voor ${esc(k?.name || "jou")} kan oefenen.`
-        : "Vul je eigen code in (4 cijfers)."}</p>
-      <input id="kc1" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-label="${M.isNew ? "Nieuwe code" : "Je code"}">
-      ${M.isNew ? `<input id="kc2" class="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-label="Nog een keer" placeholder="nog een keer">` : ""}
-      ${M.err ? `<p class="err">${esc(M.err)}</p>` : ""}
-      <div class="grid2"><button type="button" class="btn-ghost" data-act="close-modal">Annuleer</button><button class="btn-primary" type="submit" ${M.busy ? "disabled" : ""}>${M.busy ? "…" : M.isNew ? "Bewaar" : "OK"}</button></div>
-      ${M.isNew ? "" : `<p class="small muted">Code vergeten? Vraag je ouder om hem te wissen bij Beheer → Kinderen. Dan kies je een nieuwe.</p>`}
-    </form></div>`;
-  }
   if (M.type === "confirm") return `<div class="overlay" data-act="close-modal-bg"><div class="modal pop">
       <h3>${esc(M.title)}</h3><p>${esc(M.text)}</p>
       <div class="grid2"><button class="btn-ghost" data-act="close-modal">Annuleer</button><button class="btn-primary" style="--kid:var(--accent)" data-act="modal-ok">${esc(M.ok || "OK")}</button></div></div></div>`;
@@ -183,7 +169,6 @@ function render() {
     : v === "parent" ? viewParent() : v === "edit" ? viewEdit() : viewHome();
   $app.innerHTML = html + modalHtml();
   if (S.modal?.type === "pin") document.getElementById("pin")?.focus();
-  if (S.modal?.type === "kidcode") document.getElementById("kc1")?.focus();
 }
 
 

@@ -66,10 +66,9 @@ const S = {
 };
 const isParent = () => S.member?.role === "parent";
 const myKid = () => S.member?.kid_id || null;   // telefoon die aan één kind vastzit (oude eigen code, vóór versie 25)
-// Telefoon met de gezinscode: alleen open voor een kind als de geheime code van dat kind is ingevuld (sinds versie 25)
+// Telefoon met de gezinscode: open voor alle kinderen van het gezin (de geheime code per kind is vervallen in versie 37)
 const isDevice = () => !!S.member && !isParent() && !myKid();
-const isOpen = id => !!id && (isParent() || myKid() === id || (isDevice() && !locking.has(id) && (!Array.isArray(S.member.unlocked) || S.member.unlocked.includes(id))));
-const locking = new Set();   // kinderen die net op slot zijn gezet; de server weet het misschien nog niet
+const isOpen = id => !!id && (isParent() || myKid() === id || isDevice());
 const settings = () => Object.assign(clone(DEFAULT_SETTINGS), S.family?.settings || {}, { team: Object.assign(clone(DEFAULT_SETTINGS.team), S.family?.settings?.team || {}) });
 const kidById = id => S.kids.find(k => k.id === id);
 const prog = id => ((S.progress[id] ||= { data: emptyProgress(), rev: 0 }).data);
@@ -169,8 +168,6 @@ async function loadAll() {
   for (const r of [f, k, l, p]) if (r.error) throw r.error;
   S.family = f.data; S.kids = k.data || [];
   S.codes = null;
-  const kp = await sb.rpc("kids_with_pin");
-  S.hasPin = kp.error ? null : new Set(kp.data || []);
   if (isParent()) {
     const c = await sb.rpc("family_codes");
     if (!c.error) S.codes = c.data;
@@ -298,35 +295,17 @@ function saveProgress(kid) {
 function flushPending() { for (const kid of Object.keys(pend)) if (pend[kid]?.n && !saving[kid] && isOpen(kid)) saveProgress(kid); }
 // De server zegt dat deze telefoon niet (meer) open staat voor dit kind, bijv. omdat een ouder de code heeft gewist.
 function codeLost(kid) {
-  if (Array.isArray(S.member?.unlocked)) S.member.unlocked = S.member.unlocked.filter(x => x !== kid);
   if (lsGet("wp-open") === kid) lsSet("wp-open", null);
   if (S.kidId === kid && S.view === "kid") { S.view = "home"; render(); }
-  toast(`Vul de code van ${kidById(kid)?.name || "dit kind"} opnieuw in. Je punten worden daarna bewaard.`);
-}
-// Kind kiest of vult de eigen code in op een telefoon of tablet met de gezinscode
-function askKidCode(k) {
-  S.modal = { type: "kidcode", kid: k.id, isNew: !!S.hasPin && !S.hasPin.has(k.id) }; render();
+  toast("Opslaan lukte niet. Je punten worden later nog een keer verstuurd.");
 }
 function openKid(id) {
   S.kidId = id; lsSet("wp-kid", id); S.sel.lists = null; S.sel.lang = null; S.view = "kid";
   if (isDevice()) lsSet("wp-open", id);
   render(); scrollTo(0, 0); flushPending();
 }
-// Terug naar het overzicht: op een telefoon met de gezinscode gaat het kind weer op slot
-function lockKid(id) {
-  if (!isDevice() || !id) return;
-  lsSet("wp-open", null);
-  if (Array.isArray(S.member.unlocked)) S.member.unlocked = S.member.unlocked.filter(x => x !== id);
-  locking.add(id);
-  (async () => {
-    await waitSaved(id);
-    if (locking.has(id)) {
-      try { await sb.rpc("kid_lock", { p_kid: id }); } catch {}
-      if (locking.has(id) && Array.isArray(S.member?.unlocked)) S.member.unlocked = S.member.unlocked.filter(x => x !== id);
-    }
-    locking.delete(id);
-  })();
-}
+// Terug naar het overzicht: de app opent de volgende keer niet meer vanzelf dit kind
+function lockKid(id) { if (isDevice() && id) lsSet("wp-open", null); }
 async function waitSaved(kid) { for (let i = 0; i < 60 && (saving[kid] || pend[kid]?.n); i++) await sleep(250); }
 
 async function busy(fn, okMsg) {

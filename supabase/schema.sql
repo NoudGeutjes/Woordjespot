@@ -138,12 +138,14 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- Mag deze telefoon voor dit kind oefenen? Ouder: altijd. Telefoon met een (oude) eigen code: alleen dat kind.
--- Telefoon met de gezinscode: alleen kinderen waarvan de geheime code is ingevuld (members.unlocked).
+-- Telefoon met de gezinscode: alle kinderen van het eigen gezin (de geheime code per kind is vervallen in versie 37;
+-- kid_unlock, kid_lock, kids_with_pin en reset_kid_pin blijven bestaan voor oudere app-versies, maar zijn niet meer nodig).
 create or replace function public.can_practice(p_kid uuid) returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.members m join public.families f on f.id = m.family_id
                  where m.user_id = auth.uid() and f.disabled_at is null
-                   and (m.role = 'parent' or m.kid_id = p_kid or (m.role = 'device' and p_kid = any(m.unlocked))))
+                   and (m.role = 'parent' or m.kid_id = p_kid
+                        or (m.role = 'device' and exists (select 1 from public.kids k where k.id = p_kid and k.family_id = m.family_id))))
 $$;
 
 -- Zodat de app een nette melding kan tonen: 'disabled' als het gezin van dit account is uitgezet

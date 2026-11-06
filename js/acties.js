@@ -12,7 +12,6 @@ $app.addEventListener("click", async e => {
   if (a !== "new-codes") S.confirmCodes = false;
   if (a !== "kick-devices") S.confirmKick = false;
   if (a !== "remove-device") S.confirmDev = null;
-  if (a !== "reset-kid-pin") S.confirmKidPin = null;
   if (S.view === "parent" && S.parentTab === "kids") for (const x of S.kids) readKidForm(x);  // ingevulde velden bewaren
   switch (a) {
     case "retry": S.view = "loading"; render(); route(); break;
@@ -24,7 +23,6 @@ $app.addEventListener("click", async e => {
     case "kid": S.view = "kid"; render(); refresh(); break;
     case "pick-kid":
       if (myKid() && id !== myKid()) break;
-      if (isDevice() && !isOpen(id)) { if (k) askKidCode(k); break; }
       openKid(id); break;
     case "pick-photo": if (!S.photoBusy) document.getElementById("photo-in").click(); break;
     case "set-lang": S.sel.lang = el.dataset.v; S.sel.lists = null; render(); break;
@@ -68,7 +66,7 @@ $app.addEventListener("click", async e => {
     case "modal-ok": { const cb = S.modal?.onOk; S.modal = null; render(); cb && cb(); break; }
     case "ask-logout":
       S.modal = { type: "confirm", title: isParent() ? "Uitloggen" : "Afmelden", ok: isParent() ? "Uitloggen" : "Afmelden",
-        text: isParent() ? "Je kunt later weer inloggen met je e-mailadres en wachtwoord." : `Je punten blijven bewaard. Om weer mee te doen heb je ${myKid() ? "de gezinscode en daarna je eigen geheime code" : "de gezinscode"} nodig.`,
+        text: isParent() ? "Je kunt later weer inloggen met je e-mailadres en wachtwoord." : `Je punten blijven bewaard. Om weer mee te doen heb je de gezinscode nodig.`,
         onOk: logout }; render(); break;
     case "logout": logout(); break;
     // beheer: kinderen
@@ -91,10 +89,6 @@ $app.addEventListener("click", async e => {
       if (S.confirmDel !== id) { S.confirmDel = id; render(); break; }
       S.confirmDel = null;
       await busy(async () => { must(await sb.from("kids").delete().eq("id", id)); delete S.progress[id]; delete kidDraft[id]; delete pend[id]; savePend(); await loadAll(); }, "Verwijderd"); break;
-    case "reset-kid-pin":
-      if (S.confirmKidPin !== id) { S.confirmKidPin = id; render(); break; }
-      S.confirmKidPin = null;
-      await busy(async () => { must(await sb.rpc("reset_kid_pin", { p_kid: id })); await loadAll(); }, `Code gewist. ${k?.name || "Het kind"} kiest de volgende keer een nieuwe code.`); break;
     case "adj": await busy(() => setPoints(k, "add", +el.dataset.v)); break;
     case "adj-reset": await busy(() => setPoints(k, "set", 0), "Punten en dagteller op 0 gezet"); break;
     // beheer: lijsten
@@ -197,26 +191,6 @@ $app.addEventListener("submit", async e => {
       if (!S.modal || S.modal.type !== "pin") return;
       S.modal.busy = false; S.modal.err = String(err?.message || "") === "PIN" ? "Die code klopt niet. Na 5 foute pogingen moet je 15 minuten wachten." : errMsg(err); render();
     }
-  }
-  if (f === "kidcode" && !S.modal.busy) {
-    const M = S.modal, v = g("kc1").value.trim();
-    const fail = msg => { if (S.modal === M) { M.busy = false; M.err = msg; render(); } };
-    if (!/^\d{4}$/.test(v)) return fail("Een code is 4 cijfers.");
-    if (M.isNew && g("kc2").value.trim() !== v) return fail("De twee codes zijn niet hetzelfde. Probeer het nog een keer.");
-    M.busy = true; render();
-    try {
-      const { data, error } = await sb.rpc("kid_unlock", { p_kid: M.kid, p_code: v, p_new: !!M.isNew });
-      if (error) throw error;
-      if (data?.error === "NEW") { M.isNew = true; return fail("Je hebt nog geen code. Kies er een."); }
-      if (data?.error === "HAS") { M.isNew = false; S.hasPin?.add(M.kid); return fail("Er is al een code gekozen. Vul die in."); }
-      if (data?.error === "CODE") return fail("Die code klopt niet. Na 5 foute pogingen moet je 15 minuten wachten.");
-      if (data?.error) return fail(data.error);
-      S.hasPin?.add(M.kid); locking.delete(M.kid);
-      if (Array.isArray(S.member.unlocked) && !S.member.unlocked.includes(M.kid)) S.member.unlocked.push(M.kid);
-      S.modal = null;
-      if (M.isNew) toast("Je code is bewaard. Onthoud hem goed!");
-      openKid(M.kid);
-    } catch (err) { fail(errMsg(err)); }
   }
   if (f === "join") {
     const code = g("jcode").value.trim().toUpperCase(); S.joinCode = code;
