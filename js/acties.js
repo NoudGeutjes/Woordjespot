@@ -8,11 +8,13 @@ $app.addEventListener("click", async e => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act, id = el.dataset.id, k = id ? kidById(id) : null;
   if (a !== "del-kid") S.confirmDel = null;
+  if (a !== "draft-discard") S.confirmDraft = null;
   if (a !== "reset-team") S.confirmTeam = false;
   if (a !== "new-codes") S.confirmCodes = false;
   if (a !== "kick-devices") S.confirmKick = false;
   if (a !== "remove-device") S.confirmDev = null;
   if (S.view === "parent" && S.parentTab === "kids") for (const x of S.kids) readKidForm(x);  // ingevulde velden bewaren
+  if (parentOverviewAction(el)) return;   // bundel 3: + Woordenlijst, Lijsten bekijken, Alle kinderen tonen
   switch (a) {
     case "retry": S.view = "loading"; render(); route(); break;
     case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;
@@ -29,15 +31,22 @@ $app.addEventListener("click", async e => {
     case "toggle-list": S.sel.lists = el.checked ? [...new Set([...S.sel.lists, id])] : S.sel.lists.filter(x => x !== id); render(); break;
     case "set-mode": S.sel.mode = el.dataset.v; render(); break;
     case "set-dir": S.sel.dir = el.dataset.v; render(); break;
+    case "repeat-practice":
     case "start": {
+      if (a === "repeat-practice") {
+        const last = lastPracticeChoice();
+        if (!last || last.changed || !last.count) { render(); focusPracticeChoices(); toast("Kies eerst je woordenlijsten."); break; }
+        S.sel = { lang: last.lang, lists: last.lists.slice(), mode: last.mode, dir: last.dir };
+      }
       const kk = kidById(S.kidId);
       if (isParent() && kk && S.view === "kid" && !S.parentOk?.[kk.id]) {
         S.modal = { type: "confirm", title: "Oefenen als ouder?", ok: `Oefen als ${kk.name}`,
           text: `Je bent ingelogd als ouder. Als je nu oefent, tellen de punten en woorden voor ${kk.name}, alsof ${kk.name} zelf oefent.`,
-          onOk: () => { (S.parentOk ||= {})[kk.id] = true; startPractice(); } };
+          onOk: () => { (S.parentOk ||= {})[kk.id] = true; startAndRememberPractice(); } };
         render(); break;
       }
-      startPractice(); break; }
+      startAndRememberPractice(); break; }
+    case "practice-tricky": startTricky(); break;   // bundel 2: rondje met alleen de lastige woorden
     case "quit": S.view = "kid"; S.practice = null; render(); break;
     case "flip": S.practice.flipped = true; render(); break;
     case "flash-yes": answer("good"); break;
@@ -95,30 +104,71 @@ $app.addEventListener("click", async e => {
     case "new-list": S.newLang = el.dataset.lang; openEdit(null); break;
     case "edit-list": openEdit(id); break;
     case "toggle-active": { const l = S.lists[id]; await busy(async () => { must(await sb.from("lists").update({ active: l.active === false }).eq("id", id)); await loadAll(); }); break; }
-    case "add-row": collectEdit(); S.edit.words.push({ nl: "", vt: "" }); render(); document.getElementById("wn-" + (S.edit.words.length - 1))?.focus(); break;
-    case "del-row": collectEdit(); S.edit.words.splice(+el.dataset.i, 1); render(); break;
+    case "add-row": collectEdit(); S.edit.words.push({ nl: "", vt: "" }); editChanged(S.edit); render(); document.getElementById("wn-" + (S.edit.words.length - 1))?.focus(); break;
+    case "del-row": collectEdit(); S.edit.words.splice(+el.dataset.i, 1); if (!S.edit.words.length) S.edit.words.push({ nl: "", vt: "" }); editChanged(S.edit); render(); break;
     case "bulk-add": case "bulk-swap": {
       collectEdit();
       let add = parsePairs(document.getElementById("bulk").value);
       if (a === "bulk-swap") add = add.map(w => ({ nl: w.vt, vt: w.nl }));
-      S.edit.words = S.edit.words.filter(w => w.nl || w.vt).concat(add);
-      toast(add.length ? `${add.length} woordjes toegevoegd. Vergeet niet op te slaan.` : "Geen woordparen gevonden. Zet een = tussen de woorden."); render(); break; }
-    case "save-list": {
-      collectEdit(); const E = S.edit;
-      const words = E.words.map(w => ({ nl: String(w.nl).trim(), vt: String(w.vt).trim() })).filter(w => w.nl && w.vt);
-      if (!words.length) { toast("Vul minstens één woordpaar in"); break; }
-      const row = { family_id: S.family.id, kid_id: E.kid || null, lang: E.lang, title: E.title.trim() || "Woordenlijst " + today(), words, active: E.active !== false };
-      const ok = await busy(async () => {
-        if (E.id) must(await sb.from("lists").update(row).eq("id", E.id)); else must(await sb.from("lists").insert(row));
-        await loadAll();
-      }, "Lijst opgeslagen");
-      if (ok) { S.edit = null; S.view = "parent"; S.parentTab = "lists"; render(); }
+      const dupBefore = dupRows(S.edit.words).size;
+      if (add.length) { S.edit.words = S.edit.words.filter(w => w.nl || w.vt).concat(add); S.edit.bulk = ""; editChanged(S.edit); }
+      const dupNew = dupRows(S.edit.words).size - dupBefore;
+      toast(add.length ? `${add.length} woordjes toegevoegd${dupNew > 0 ? `, waarvan ${dupNew} dubbel` : ""}.` : "Geen woordparen gevonden. Zet een = tussen de woorden."); render(); break; }
+    // dubbele woordjes (v53): weghalen (de eerste blijft staan) of bewust laten staan
+    case "dup-remove": {
+      if (!S.edit) break; collectEdit();
+      const rows = dupRows(S.edit.words); if (!rows.size) { render(); break; }
+      S.edit.words = S.edit.words.filter((w, i) => !rows.has(i)); editChanged(S.edit);
+      toast(`${rows.size} dubbele ${rows.size === 1 ? "woordje" : "woordjes"} weggehaald.`); render(); break; }
+    case "dup-keep": { if (!S.edit) break; collectEdit(); keepDups(S.edit, dupRows(S.edit.words).size); render(); break; }
+    case "list-kids-all": case "list-kids-none": {  // geen render(): titel, woordjes en geplakte tekst blijven staan
+      if (S.view !== "edit" || !S.edit || S.busy) break;
+      const on = a === "list-kids-all";
+      $app.querySelectorAll(".lkids [data-lkid]").forEach(b => { b.checked = on; });
+      collectEdit(); editChanged(S.edit); break; }
+    // automatisch opslaan (v46): knoppen in de statusbalk
+    case "save-retry": if (S.edit) { collectEdit(); flush(S.edit); } break;
+    case "save-lang": case "keep-lang": {
+      const E = S.edit, g = E?.ev?.ask; if (!g) break;
+      collectEdit();
+      if (a === "save-lang") {
+        E.lang = g; const sel = document.getElementById("llang");
+        if (sel) { sel.value = g; sel.dispatchEvent(new Event("change", { bubbles: true })); }   // vlag bij Vak loopt mee (en telt als wijziging)
+        else editChanged(E);
+      } else { E.langOk = E.lang + ">" + g; editChanged(E); }
       break; }
+    case "conflict-mine": { const E = S.edit; if (!E?.server) break; collectEdit(); E.base = E.server.rev; E.server = null; E.st = null; flush(E, true); break; }
+    case "conflict-theirs": {
+      const E = S.edit, l = E?.server; if (!l) break;
+      S.lists[l.id] = l; Object.assign(E, { title: l.title, lang: l.lang, words: clone(l.words || []), kids: listKids(l) ? listKids(l).filter(x => kidById(x)) : S.kids.map(k => k.id),
+        base: l.rev ?? 0, server: null, st: "ok", savedSeq: E.seq, restored: false });
+      if (E.bulk) writeDraft(E); else dropDraft(E.owner, E.key);
+      render(); toast("De andere versie is geladen."); break; }
+    case "conflict-new": {
+      const E = S.edit; if (!E) break;
+      collectEdit(); dropDraft(E.owner, E.key); delete AS.jobs[E.key];
+      Object.assign(E, { key: newListId(), id: null, created: false, base: 0, st: null }); E.seq++;
+      writeDraft(E); updateEditActions(E); flush(E, true); break; }
     case "del-list": {
-      const E = S.edit; if (!E.confirmDel) { collectEdit(); E.confirmDel = true; render(); break; }
-      const ok = await busy(async () => { must(await sb.from("lists").delete().eq("id", E.id)); await loadAll(); }, "Lijst verwijderd");
-      if (ok) { S.edit = null; S.view = "parent"; render(); }
+      const E = S.edit; if (!E.confirmDel) { collectEdit(); E.confirmDel = true; updateEditActions(E); break; }
+      await stopEdit(E);   // eerst opslaan stoppen, zodat de lijst niet opnieuw ontstaat
+      const ok = await busy(async () => { must(await sb.from("lists").delete().eq("id", E.key)); delete S.lists[E.key]; }, "Lijst verwijderd");
+      if (ok) { dropDraft(E.owner, E.key); AS.cur = null; S.edit = null; S.view = "parent"; render(); }
+      else { E.dead = false; E.confirmDel = false; AS.cur = E; render(); }
       break; }
+    case "draft-discard-cur": {
+      const E = S.edit; if (!E.confirmDel) { collectEdit(); E.confirmDel = true; updateEditActions(E); break; }
+      await stopEdit(E); dropDraft(E.owner, E.key);
+      if (E.created) {   // was intussen toch al opgeslagen: dan ook weer weghalen
+        await busy(async () => { must(await sb.from("lists").delete().eq("id", E.key)); delete S.lists[E.key]; });
+      }
+      AS.cur = null; S.edit = null; S.view = "parent"; S.parentTab = "lists"; render(); toast("Concept weggegooid"); break; }
+    case "draft-open": openEdit(el.dataset.id); break;
+    case "draft-discard": {
+      const d = el.dataset.id;
+      if (S.confirmDraft !== d) { S.confirmDraft = d; render(); break; }
+      S.confirmDraft = null; const j = AS.jobs[d]; if (j) await stopEdit(j);
+      dropDraft(asOwner(), d); render(); toast("Concept weggegooid"); break; }
     // beheer: instellingen
     case "copy": copyFrom(el.dataset.target); break;
     case "save-settings": {
@@ -158,6 +208,9 @@ $app.addEventListener("click", async e => {
 });
 
 async function logout() {
+  stopAutosave();   // niets meer versturen onder dit account
+  S.parentListKid = null;
+  await pushForget().catch(() => {});   // v56: geen meldingen meer op dit toestel
   try {
     if (!isParent() && S.session) await sb.from("members").delete().eq("user_id", S.session.user.id);
     await sb.auth.signOut({ scope: "local" });
@@ -239,4 +292,15 @@ $app.addEventListener("submit", async e => {
     const ok = await busy(async () => must(await sb.rpc("create_family", { p_name: g("fname").value.trim(), p_pin: pin })));
     if (ok) { S.parentTab = "kids"; await loadMember(); await loadAll(); S.view = "parent"; render(); toast("Gezin gemaakt! Voeg nu je kinderen toe."); }
   }
+});
+
+// Lijst opslaan: sinds v46 automatisch, zie js/lijstopslag.js (flush, sendList, addLangToKids).
+
+// Lijsteditor: de vlag bij "Vak" meteen laten meeveranderen met de keuzelijst (zonder opnieuw te tekenen, zodat ingevulde woordjes blijven staan).
+$app.addEventListener("change", e => {
+  if (e.target.id !== "llang") return;
+  const label = $app.querySelector('label[for="llang"]');
+  if (!label) return;
+  label.querySelector(".vak-vlag")?.remove();
+  label.insertAdjacentHTML("beforeend", vakVlag(e.target.value));
 });

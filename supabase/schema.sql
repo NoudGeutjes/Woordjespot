@@ -46,7 +46,7 @@ create table if not exists public.kids (
 create table if not exists public.lists (
   id         uuid primary key default gen_random_uuid(),
   family_id  uuid not null references public.families on delete cascade,
-  kid_id     uuid references public.kids on delete cascade,   -- leeg = voor alle kinderen
+  kid_id     uuid references public.kids on delete cascade,   -- leeg = voor alle kinderen (zie ook kid_ids)
   lang       text not null,
   title      text not null,
   words      jsonb not null default '[]',
@@ -87,6 +87,13 @@ create table if not exists public.kid_pins (
   fails        int not null default 0,
   locked_until timestamptz
 );
+-- foute geheime codes per toestelsessie (sinds versie 32): 5 fout = 5 minuten wachten op dit toestel, voor alle kinderen.
+-- Apart van members, zodat afmelden en opnieuw aansluiten de blokkade niet wist.
+create table if not exists public.device_code_locks (
+  user_id      uuid primary key references auth.users on delete cascade,
+  fails        int not null default 0,
+  locked_until timestamptz
+);
 -- kinderen waarvoor deze telefoon (gezinscode) nu open staat, na het invullen van hun code
 alter table public.members add column if not exists unlocked uuid[] not null default '{}';
 
@@ -110,6 +117,22 @@ create table if not exists public.backups (
 create index if not exists kids_family_idx  on public.kids(family_id);
 create index if not exists lists_family_idx on public.lists(family_id);
 create index if not exists members_family_idx on public.members(family_id);
+-- v45: een lijst kan voor een paar kinderen zijn. kid_ids leeg/null = kijk naar kid_id (leeg = alle kinderen).
+alter table public.lists add column if not exists kid_ids uuid[];
+-- v46: automatisch opslaan. rev telt op bij elke wijziging van een lijst; de app werkt bij met "where rev = <wat ik had>",
+-- zodat een wijziging vanaf een ander apparaat niet ongemerkt wordt overschreven (conflictmelding).
+alter table public.lists add column if not exists rev int not null default 0;
+create or replace function public.lists_bump_rev() returns trigger language plpgsql set search_path = public as $$
+begin
+  -- v56: alleen de meldingskolommen (push_due, push_sent) veranderd? Dan geen nieuwe rev, anders ziet een open lijsteditor een conflict.
+  if (to_jsonb(new) - 'rev' - 'push_due' - 'push_sent') = (to_jsonb(old) - 'rev' - 'push_due' - 'push_sent') then
+    new.rev := old.rev; return new;
+  end if;
+  new.rev := coalesce(old.rev, 0) + 1;
+  return new;
+end $$;
+drop trigger if exists lists_rev on public.lists;
+create trigger lists_rev before update on public.lists for each row execute function public.lists_bump_rev();
 create index if not exists lists_kid_idx on public.lists(kid_id);
 create index if not exists members_kid_idx on public.members(kid_id);
 create index if not exists kid_codes_family_idx on public.kid_codes(family_id);
@@ -209,7 +232,8 @@ alter table public.progress       enable row level security;
 alter table public.kid_codes      enable row level security;  -- geen policies: alleen via functies
 alter table public.backups        enable row level security;  -- geen policies: niet via de app
 alter table public.kid_pins       enable row level security;  -- geen policies: alleen via functies
-revoke all on public.family_secrets, public.kid_codes, public.backups, public.kid_pins from anon, authenticated;
+alter table public.device_code_locks enable row level security;  -- geen policies: alleen via kid_unlock
+revoke all on public.family_secrets, public.kid_codes, public.backups, public.kid_pins, public.device_code_locks from anon, authenticated;
 
 -- codes in families zijn niet rechtstreeks leesbaar (anders kan een kind de gezinscode
 -- of oudercode opzoeken); ouders halen ze op via family_codes()
@@ -246,10 +270,12 @@ drop policy if exists lists_update on public.lists;
 drop policy if exists lists_delete on public.lists;
 create policy lists_read   on public.lists for select using (family_id = public.my_family());
 create policy lists_insert on public.lists for insert with check (family_id = public.my_family() and public.is_parent()
-  and (kid_id is null or exists (select 1 from public.kids k where k.id = kid_id and k.family_id = public.my_family())));
+  and (kid_id is null or exists (select 1 from public.kids k where k.id = kid_id and k.family_id = public.my_family()))
+  and (kid_ids is null or not exists (select 1 from unnest(kid_ids) x where not exists (select 1 from public.kids k where k.id = x and k.family_id = public.my_family()))));
 create policy lists_update on public.lists for update using (family_id = public.my_family() and public.is_parent())
   with check (family_id = public.my_family() and public.is_parent()
-              and (kid_id is null or exists (select 1 from public.kids k where k.id = kid_id and k.family_id = public.my_family())));
+              and (kid_id is null or exists (select 1 from public.kids k where k.id = kid_id and k.family_id = public.my_family()))
+              and (kid_ids is null or not exists (select 1 from unnest(kid_ids) x where not exists (select 1 from public.kids k where k.id = x and k.family_id = public.my_family()))));
 create policy lists_delete on public.lists for delete using (family_id = public.my_family() and public.is_parent());
 
 drop policy if exists prog_read on public.progress;
@@ -370,6 +396,12 @@ begin
   -- mailen mag het opslaan van punten nooit tegenhouden
   begin
   if kid_mail then
+    -- v56: ook een melding op de telefoon (los van de mail-instelling)
+    begin
+      perform public.push_family(fid, 'goal', '🎉 ' || k.name || ' heeft het puntendoel gehaald!',
+        'Prijs: ' || k.prize || '. Claimen gaat in Woordjespot met de pincode.', array[p_kid], 'goal-' || p_kid);
+    exception when others then null;
+    end;
     perform public.send_family_mail(fid, '🎉 ' || k.name || ' heeft het puntendoel gehaald!',
       '<p><b>' || public.html_esc(k.name) || '</b> heeft <b>' || k.goal || ' punten</b> bij elkaar geoefend en heeft het doel gehaald.</p>'
       || '<p>Prijs: <b>' || public.html_esc(k.prize) || '</b></p>'
@@ -628,15 +660,20 @@ $$;
 -- Kind tikt op de eigen naam en vult de code in (p_new = true: kiest voor het eerst een code).
 -- Geeft {ok:true} of {error:...} terug in plaats van een fout, zodat de teller van foute pogingen bewaard blijft.
 -- error 'NEW' = er is nog geen code (eerst kiezen), 'HAS' = er is al een code (invullen), 'CODE' = klopt niet.
+-- Geheime code van een kind controleren (of de eerste keer kiezen) op een toestel met de gezinscode.
+-- Sinds versie 32: 5 foute codes op een toestel = dat toestel 5 minuten geen codes, voor alle kinderen (device_code_locks).
+-- Vangnet over toestellen heen: 10 foute codes voor één kind = dat kind 15 minuten op slot (kid_pins).
+-- Antwoorden: {ok}, {error:'NEW'|'HAS'}, {error:'CODE', attempts_remaining}, {error:'LOCKED', retry_after (seconden), locked_until, scope:'device'|'kid'}.
 create or replace function public.kid_unlock(p_kid uuid, p_code text, p_new boolean default false) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare fid uuid := public.my_family(); s public.kid_pins; m public.members;
+declare fid uuid := public.my_family(); s public.kid_pins; m public.members; d public.device_code_locks;
+  uid uuid := auth.uid(); lock_at timestamptz;
 begin
   if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then raise exception 'Onbekend kind'; end if;
-  select * into m from public.members where user_id = auth.uid();
+  select * into m from public.members where user_id = uid;
   if m.role = 'parent' or m.kid_id = p_kid then return jsonb_build_object('ok', true); end if;
   if m.kid_id is not null then raise exception 'Je kunt alleen voor jezelf oefenen'; end if;
-  if coalesce(p_code, '') !~ '^\d{4}$' then return jsonb_build_object('error', 'Een code is 4 cijfers'); end if;
+  if coalesce(p_code, '') !~ '^[0-9]{4}$' then return jsonb_build_object('error', 'Een code is 4 cijfers'); end if;
   select * into s from public.kid_pins where kid_id = p_kid for update;
   if not found then
     if not coalesce(p_new, false) then return jsonb_build_object('error', 'NEW'); end if;
@@ -645,21 +682,36 @@ begin
     if not found then return jsonb_build_object('error', 'HAS'); end if;
   else
     if coalesce(p_new, false) then return jsonb_build_object('error', 'HAS'); end if;
-    if s.locked_until is not null and s.locked_until > now() then
-      return jsonb_build_object('error', 'Te vaak een foute code. Over ' || greatest(1, ceil(extract(epoch from s.locked_until - now()) / 60))::int || ' minuten kun je het opnieuw proberen.');
+    insert into public.device_code_locks(user_id) values (uid) on conflict (user_id) do nothing;
+    select * into d from public.device_code_locks where user_id = uid for update;
+    lock_at := greatest(coalesce(d.locked_until, '-infinity'), coalesce(s.locked_until, '-infinity'));
+    if lock_at > now() then
+      return jsonb_build_object('error', 'LOCKED', 'locked_until', lock_at,
+        'retry_after', ceil(extract(epoch from lock_at - now()))::int,
+        'scope', case when coalesce(d.locked_until, '-infinity') >= coalesce(s.locked_until, '-infinity') then 'device' else 'kid' end);
     end if;
     if s.pin_hash <> extensions.crypt(p_code, s.pin_hash) then
-      if s.fails + 1 >= 5 then
-        update public.kid_pins set fails = 0, locked_until = now() + interval '15 minutes' where kid_id = p_kid;
-        return jsonb_build_object('error', 'Te vaak een foute code. Over 15 minuten kun je het opnieuw proberen.');
+      -- vangnet per kind (over toestellen heen)
+      if s.fails + 1 >= 10 then update public.kid_pins set fails = 0, locked_until = now() + interval '15 minutes' where kid_id = p_kid;
+      else update public.kid_pins set fails = s.fails + 1 where kid_id = p_kid; end if;
+      -- per toestel
+      if d.fails + 1 >= 5 then
+        update public.device_code_locks set fails = 0, locked_until = now() + interval '5 minutes' where user_id = uid;
+        lock_at := greatest(now() + interval '5 minutes', case when s.fails + 1 >= 10 then now() + interval '15 minutes' else '-infinity' end);
+        return jsonb_build_object('error', 'LOCKED', 'locked_until', lock_at,
+          'retry_after', ceil(extract(epoch from lock_at - now()))::int, 'scope', case when s.fails + 1 >= 10 then 'kid' else 'device' end);
       end if;
-      update public.kid_pins set fails = s.fails + 1 where kid_id = p_kid;
-      return jsonb_build_object('error', 'CODE');
+      update public.device_code_locks set fails = d.fails + 1 where user_id = uid;
+      if s.fails + 1 >= 10 then
+        return jsonb_build_object('error', 'LOCKED', 'locked_until', now() + interval '15 minutes', 'retry_after', 900, 'scope', 'kid');
+      end if;
+      return jsonb_build_object('error', 'CODE', 'attempts_remaining', 5 - (d.fails + 1));
     end if;
     update public.kid_pins set fails = 0, locked_until = null where kid_id = p_kid;
+    update public.device_code_locks set fails = 0, locked_until = null where user_id = uid;
   end if;
   update public.members set unlocked = array(select distinct x from unnest(array_append(unlocked, p_kid)) x)
-    where user_id = auth.uid();
+    where user_id = uid;
   return jsonb_build_object('ok', true);
 end $$;
 
@@ -788,6 +840,54 @@ language sql immutable set search_path = public as $$
   select replace(replace(replace(replace(coalesce(t, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;')
 $$;
 
+-- Mails in de huisstijl (v50): kader met logo, kaart, lime knop en onderregel. Dicht voor anon/authenticated.
+create or replace function public.mail_layout(p_title text, p_body text, p_button_url text default null, p_button_text text default null, p_note text default null, p_footer text default null) returns text
+language plpgsql immutable set search_path = public as $$
+declare btn text := ''; note text := ''; foot text;
+begin
+  if coalesce(p_button_url, '') <> '' then
+    btn := '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:22px 0 4px;"><tr><td align="center"><a href="' || public.html_esc(p_button_url) || '" style="display:inline-block;background:#D6F45B;color:#171C2D;font-family:Arial,Helvetica,sans-serif;font-size:17px;font-weight:bold;text-decoration:none;padding:15px 30px;border-radius:14px;">' || public.html_esc(coalesce(p_button_text, 'Open Woordjespot')) || '</a></td></tr></table>';
+  end if;
+  if coalesce(p_note, '') <> '' then note := '<p style="margin:22px 0 0;font-size:13px;line-height:1.55;color:#555968;">' || p_note || '</p>'; end if;
+  foot := coalesce(p_footer, 'Oefen precies de woordjes van je toets.<br><a href="https://woordjespot.nl" style="color:#D6F45B;text-decoration:none;font-weight:bold;">woordjespot.nl</a>');
+  return '<!DOCTYPE html>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light"><title>'
+    || public.html_esc(p_title)
+    || '</title></head>
+<body style="margin:0;padding:0;background:#171C2D;" bgcolor="#171C2D">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">'
+    || public.html_esc(p_title)
+    || '</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#171C2D" style="background:#171C2D;">
+<tr><td align="center" style="padding:28px 16px 36px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;">
+    <tr><td align="center" style="padding:0 0 22px;">
+      <a href="https://woordjespot.nl" style="text-decoration:none;"><img src="https://woordjespot.nl/icons/logo.png" width="220" height="111" alt="Woordjespot" style="display:block;border:0;width:220px;max-width:70%;height:auto;color:#ffffff;font-family:''Trebuchet MS'',Arial,Helvetica,sans-serif;font-size:26px;font-weight:bold;"></a>
+    </td></tr>
+    <tr><td bgcolor="#D6D5D1" style="background:#D6D5D1;border-radius:20px;padding:30px 26px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#252838;">
+      <h1 style="margin:0 0 14px;font-family:''Trebuchet MS'',Arial,Helvetica,sans-serif;font-size:24px;line-height:1.2;font-weight:bold;color:#252838;">'
+    || public.html_esc(p_title)
+    || '</h1>
+      '
+    || coalesce(p_body, '')
+    || '
+      '
+    || btn
+    || '
+      '
+    || note
+    || '
+    </td></tr>
+    <tr><td align="center" style="padding:22px 12px 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.55;color:#B9BCC8;">
+      '
+    || foot
+    || '
+    </td></tr>
+  </table>
+</td></tr></table>
+</body></html>';
+end $$;
+
 -- Mail versturen (op de achtergrond via pg_net). Gaat er iets mis, dan nooit de aanmelding van een ouder blokkeren.
 create or replace function public.send_mail(p_subject text, p_html text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -803,8 +903,8 @@ begin
   select net.http_post(
     url := 'https://api.resend.com/emails',
     body := jsonb_build_object('from', s.mail_from, 'to', jsonb_build_array(s.notify_to), 'subject', p_subject,
-      'html', '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1d1b2e;max-width:520px">'
-        || p_html || '<p style="color:#67647c;font-size:13px;margin-top:24px">Alle gezinnen en ouders: <a href="https://woordjespot.nl/beheer/" style="color:#b9561a">woordjespot.nl/beheer</a></p></div>'),
+      'html', public.mail_layout(p_subject, p_html, 'https://woordjespot.nl/beheer/', 'Naar de beheerpagina',
+        'Alle gezinnen en ouders staan op woordjespot.nl/beheer.')),
     headers := jsonb_build_object('Authorization', 'Bearer ' || k, 'Content-Type', 'application/json'),
     timeout_milliseconds := 10000) into rid;
   insert into public.mail_log(subject, request_id) values (p_subject, rid);
@@ -874,10 +974,9 @@ begin
   select net.http_post(
     url := 'https://api.resend.com/emails',
     body := jsonb_build_object('from', coalesce(s.mail_from, 'Woordjespot <onboarding@resend.dev>'), 'to', tos, 'subject', p_subject,
-      'html', '<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1d1b2e;max-width:520px">'
-        || p_html || '<p><a href="https://woordjespot.nl/" style="color:#b9561a">Open Woordjespot</a></p>'
-        || '<p style="color:#67647c;font-size:13px;margin-top:24px">Je krijgt deze mail omdat je ouder bent in het gezin '
-        || public.html_esc(f.name) || ' in Woordjespot. Geen mail meer? Zet het uit bij Beheer → Instellingen.</p></div>'),
+      'html', public.mail_layout(p_subject, p_html, 'https://woordjespot.nl/', 'Open Woordjespot',
+        'Je krijgt deze mail omdat je ouder bent in het gezin ' || public.html_esc(f.name)
+        || ' in Woordjespot. Geen mail meer? Zet het uit bij Beheer → Instellingen.')),
     headers := jsonb_build_object('Authorization', 'Bearer ' || k, 'Content-Type', 'application/json'),
     timeout_milliseconds := 10000) into rid;
   insert into public.mail_log(subject, request_id) values ('Doelmail ' || f.name, rid);
@@ -904,6 +1003,11 @@ begin
   select * into f from public.families where id = p_family for update;
   if f.goal_mail_spent is not distinct from spent then return; end if;
   update public.families set goal_mail_spent = spent where id = p_family;
+  begin
+    perform public.push_family(p_family, 'goal', '🎉 De samen-pot is vol!',
+      'Samen-prijs: ' || coalesce(f.settings#>>'{team,prize}', 'de samen-prijs') || '. Claimen gaat in Woordjespot met de pincode.', null, 'team');
+  exception when others then null;
+  end;
   select string_agg(public.html_esc(name), ', ' order by sort, created_at) into names from public.kids where family_id = p_family;
   perform public.send_family_mail(p_family, '🎉 De samen-pot is vol!',
     '<p>Samen hebben jullie <b>' || goal || ' punten</b> geoefend: de samen-pot is vol (' || names || ').</p>'
@@ -1003,6 +1107,246 @@ begin
   if not found then raise exception 'Dit account bestaat niet meer'; end if;
 end $$;
 
+-- ---------- meldingen op de telefoon (v56) ----------
+-- Ouders en kindertelefoons kunnen per toestel meldingen aanzetten (Beheer → Instellingen of onderaan het startscherm).
+-- Soorten: goal (doel of samen-pot gehaald), done (kind klaar met oefenen), list (nieuwe woordenlijst), remind (dagelijkse herinnering).
+-- Ouders: goal, done, remind. Kindertelefoons: list, remind. prefs.kids = voor welke kinderen (leeg = allemaal).
+-- Versturen gaat via de Edge Function `meldingen` (supabase/functions/meldingen): de database stuurt met pg_net een lijst
+-- berichten plus een geheim; de functie versleutelt en verstuurt ze (Web Push, VAPID) en ruimt verlopen abonnementen op.
+-- De VAPID-sleutels maakt de functie zelf aan bij de eerste keer (actie "init") en bewaart ze in push_keys.
+-- Een mislukte melding houdt nooit iets anders tegen.
+create table if not exists public.push_subs (
+  endpoint   text primary key,
+  user_id    uuid not null references auth.users on delete cascade,
+  family_id  uuid not null references public.families on delete cascade,
+  p256dh     text not null,
+  auth       text not null,
+  prefs      jsonb not null default '{}',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists push_subs_family_idx on public.push_subs(family_id);
+create table if not exists public.push_keys (
+  id          int primary key default 1 check (id = 1),
+  public_key  text,
+  private_key text,
+  secret      text not null default encode(extensions.gen_random_bytes(24), 'hex'),
+  fn_url      text
+);
+insert into public.push_keys(id) values (1) on conflict do nothing;
+create table if not exists public.push_log (
+  id         bigserial primary key,
+  at         timestamptz not null default now(),
+  kind       text,
+  family_id  uuid,
+  n          int,
+  request_id bigint,
+  note       text
+);
+create table if not exists public.push_done (
+  kid_id uuid primary key references public.kids on delete cascade,
+  at     timestamptz not null default now()
+);
+alter table public.push_subs enable row level security;   -- geen policies: alleen via functies
+alter table public.push_keys enable row level security;
+alter table public.push_log  enable row level security;
+alter table public.push_done enable row level security;
+-- nieuwe woordenlijst: melding pas als de lijst een poosje niet meer veranderd is (automatisch opslaan begint al bij de eerste woordjes)
+alter table public.lists add column if not exists push_due  timestamptz;
+alter table public.lists add column if not exists push_sent timestamptz;
+
+create or replace function public.lists_push_due() returns trigger language plpgsql set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.push_sent := null;
+    new.push_due := now() + interval '10 minutes';
+  elsif old.push_sent is null and old.push_due is not null and new.push_sent is null
+        and (new.words is distinct from old.words or new.title is distinct from old.title or new.kid_ids is distinct from old.kid_ids) then
+    new.push_due := greatest(old.push_due, now() + interval '5 minutes');
+  end if;
+  return new;
+end $$;
+drop trigger if exists lists_push on public.lists;
+create trigger lists_push before insert or update on public.lists for each row execute function public.lists_push_due();
+
+-- Openbare sleutel voor de app (null = nog niet aangemaakt; de app vraagt de Edge Function dan om "init")
+create or replace function public.push_public_key() returns text
+language sql stable security definer set search_path = public as $$ select public_key from public.push_keys where id = 1 $$;
+
+-- Alleen voor de Edge Function (service role)
+create or replace function public.push_keys_get() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('public_key', public_key, 'private_key', private_key, 'secret', secret, 'fn_url', fn_url) from public.push_keys where id = 1
+$$;
+create or replace function public.push_keys_init(p_public text, p_private text, p_url text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.push_keys set public_key = coalesce(public_key, p_public), private_key = coalesce(private_key, p_private),
+    fn_url = coalesce(nullif(p_url, ''), fn_url) where id = 1 and (public_key is null or fn_url is distinct from p_url);
+  return public.push_keys_get();
+end $$;
+create or replace function public.push_gone(p_endpoints text[]) returns void
+language sql security definer set search_path = public as $$ delete from public.push_subs where endpoint = any(p_endpoints) $$;
+
+-- Een telefoon zet meldingen aan of past ze aan. Wat niet bij de rol past, valt weg.
+create or replace function public.push_save(p_endpoint text, p_p256dh text, p_auth text, p_prefs jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family(); par boolean := public.is_parent(); pr jsonb; v_kids jsonb; h int;
+begin
+  if fid is null then raise exception 'Doe eerst mee met een gezin'; end if;
+  if coalesce(p_endpoint, '') !~ '^https://' or length(p_endpoint) > 1000 or coalesce(p_p256dh, '') = '' or coalesce(p_auth, '') = ''
+     or length(p_p256dh) > 200 or length(p_auth) > 100 then raise exception 'Ongeldig abonnement'; end if;
+  if p_prefs is null or jsonb_typeof(p_prefs) <> 'object' then p_prefs := '{}'; end if;
+  select coalesce(jsonb_agg(to_jsonb(k.id)), '[]'::jsonb) into v_kids from public.kids k
+    where k.family_id = fid and jsonb_typeof(p_prefs->'kids') = 'array' and (p_prefs->'kids') ? k.id::text;
+  h := least(greatest(coalesce((p_prefs->>'hour')::int, 18), 7), 21);
+  pr := jsonb_build_object(
+    'goal',   par and coalesce((p_prefs->>'goal')::boolean, false),
+    'done',   par and coalesce((p_prefs->>'done')::boolean, false),
+    'list',   not par and coalesce((p_prefs->>'list')::boolean, false),
+    'remind', coalesce((p_prefs->>'remind')::boolean, false),
+    'hour',   h,
+    'kids',   v_kids);
+  -- een ander account op dezelfde telefoon neemt het abonnement over
+  insert into public.push_subs(endpoint, user_id, family_id, p256dh, auth, prefs)
+    values (p_endpoint, auth.uid(), fid, p_p256dh, p_auth, pr)
+    on conflict (endpoint) do update set user_id = excluded.user_id, family_id = excluded.family_id,
+      p256dh = excluded.p256dh, auth = excluded.auth, prefs = excluded.prefs, updated_at = now();
+  return pr;
+end $$;
+
+create or replace function public.push_mine(p_endpoint text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select prefs from public.push_subs where endpoint = p_endpoint and user_id = auth.uid()
+$$;
+create or replace function public.push_remove(p_endpoint text) returns void
+language sql security definer set search_path = public as $$
+  delete from public.push_subs where endpoint = p_endpoint and user_id = auth.uid()
+$$;
+
+-- Berichten naar de Edge Function sturen. p_msgs: [{endpoint, p256dh, auth, title, body, url, tag}]
+create or replace function public.push_dispatch(p_kind text, p_family uuid, p_msgs jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare k public.push_keys; rid bigint; n int := coalesce(jsonb_array_length(p_msgs), 0);
+begin
+  if n = 0 then return; end if;
+  select * into k from public.push_keys where id = 1;
+  if coalesce(k.fn_url, '') = '' or k.public_key is null then
+    insert into public.push_log(kind, family_id, n, note) values (p_kind, p_family, n, 'Niet verstuurd: Edge Function nog niet klaargezet');
+    return;
+  end if;
+  select net.http_post(url := k.fn_url, body := jsonb_build_object('action', 'send', 'messages', p_msgs),
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-push-secret', k.secret),
+    timeout_milliseconds := 15000) into rid;
+  insert into public.push_log(kind, family_id, n, request_id) values (p_kind, p_family, n, rid);
+exception when others then
+  begin insert into public.push_log(kind, family_id, n, note) values (p_kind, p_family, n, 'Fout: ' || left(sqlerrm, 200)); exception when others then null; end;
+end $$;
+
+-- Melding aan alle toestellen in een gezin die deze soort aan hebben. p_kids: over welke kinderen het gaat (null = gezin als geheel).
+-- Alleen toestellen die nog in het gezin zitten (ontkoppeld of uitgelogd = geen meldingen meer).
+create or replace function public.push_family(p_family uuid, p_kind text, p_title text, p_body text, p_kids uuid[] default null, p_tag text default null, p_url text default './') returns void
+language plpgsql security definer set search_path = public as $$
+declare msgs jsonb;
+begin
+  if not exists (select 1 from public.families where id = p_family and disabled_at is null) then return; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('endpoint', s.endpoint, 'p256dh', s.p256dh, 'auth', s.auth,
+           'title', left(p_title, 120), 'body', left(p_body, 240), 'url', p_url, 'tag', p_tag)), '[]'::jsonb) into msgs
+    from public.push_subs s join public.members m on m.user_id = s.user_id and m.family_id = s.family_id
+    where s.family_id = p_family and coalesce((s.prefs->>p_kind)::boolean, false)
+      and (case when p_kind in ('goal', 'done') then m.role = 'parent' when p_kind = 'list' then m.role <> 'parent' else true end)
+      and (p_kids is null or coalesce(jsonb_array_length(s.prefs->'kids'), 0) = 0
+           or exists (select 1 from unnest(p_kids) x where (s.prefs->'kids') ? x::text));
+  perform public.push_dispatch(p_kind, p_family, msgs);
+end $$;
+
+-- Kind is klaar met een ronde: melding aan de ouders (hooguit één per kind per 2 minuten)
+create or replace function public.practice_done(p_kid uuid, p_n int, p_good int, p_pts int, p_mode text, p_lang text) returns void
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family(); k public.kids; vak text; mode text; body text;
+begin
+  if fid is null or not public.can_practice(p_kid) then return; end if;
+  select * into k from public.kids where id = p_kid and family_id = fid;
+  if k is null then return; end if;
+  if exists (select 1 from public.push_done where kid_id = p_kid and at > now() - interval '2 minutes') then return; end if;
+  insert into public.push_done(kid_id, at) values (p_kid, now()) on conflict (kid_id) do update set at = now();
+  vak := case p_lang when 'en' then 'Engels' when 'fr' then 'Frans' when 'de' then 'Duits' when 'es' then 'Spaans'
+                     when 'la' then 'Latijn' when 'gr' then 'Grieks' when 'nl' then 'Nederlands' else null end;
+  mode := case p_mode when 'flash' then 'Flitsen' when 'mc' then 'Kiezen' when 'type' then 'Typen' else null end;
+  body := concat_ws(' · ', vak, mode,
+    least(greatest(coalesce(p_good, 0), 0), 500) || ' van ' || least(greatest(coalesce(p_n, 0), 0), 500) || ' meteen goed',
+    case when coalesce(p_pts, 0) >= 0 then '+' else '' end || least(greatest(coalesce(p_pts, 0), -1000), 10000) || ' punten');
+  perform public.push_family(fid, 'done', '✅ ' || k.name || ' is klaar met oefenen', body, array[p_kid], 'done-' || p_kid);
+exception when others then null;
+end $$;
+
+-- Testmelding naar dit toestel
+create or replace function public.push_test(p_endpoint text) returns void
+language plpgsql security definer set search_path = public as $$
+declare s public.push_subs;
+begin
+  select * into s from public.push_subs where endpoint = p_endpoint and user_id = auth.uid();
+  if s is null then raise exception 'Zet eerst een melding aan'; end if;
+  perform public.push_dispatch('test', s.family_id, jsonb_build_array(jsonb_build_object('endpoint', s.endpoint, 'p256dh', s.p256dh,
+    'auth', s.auth, 'title', '🔔 Testmelding', 'body', 'Meldingen van Woordjespot werken op deze telefoon.', 'url', './', 'tag', 'test')));
+end $$;
+
+-- Elke 5 minuten: nieuwe woordenlijsten die klaar zijn (10 minuten na aanmaken, 5 minuten na de laatste wijziging)
+create or replace function public.push_lists_due() returns int
+language plpgsql security definer set search_path = public as $$
+declare l record; v_kids uuid[]; names text; n int := 0; cnt int;
+begin
+  for l in select * from public.lists where push_sent is null and push_due is not null and push_due <= now() order by push_due limit 200 loop
+    update public.lists set push_sent = now() where id = l.id;
+    cnt := case when jsonb_typeof(l.words) = 'array' then jsonb_array_length(l.words) else 0 end;
+    if not l.active or cnt = 0 then continue; end if;
+    v_kids := case when coalesce(array_length(l.kid_ids, 1), 0) > 0 then l.kid_ids when l.kid_id is not null then array[l.kid_id] else null end;
+    select string_agg(name, ' en ' order by sort, created_at) into names from public.kids
+      where family_id = l.family_id and (v_kids is null or id = any(v_kids));
+    begin
+      perform public.push_family(l.family_id, 'list', '📚 Nieuwe woordjes: ' || l.title,
+        coalesce('Voor ' || names || ' · ', '') || cnt || ' woordjes. Tik om te oefenen.', v_kids, 'list-' || l.id);
+      n := n + 1;
+    exception when others then null;
+    end;
+  end loop;
+  return n;
+end $$;
+
+-- Elk uur: herinnering voor kinderen die vandaag nog niet geoefend hebben (op het uur dat het toestel koos, Nederlandse tijd)
+create or replace function public.push_remind() returns int
+language plpgsql security definer set search_path = public as $$
+declare s record; h int := extract(hour from now() at time zone 'Europe/Amsterdam')::int;
+  dag text := to_char(now() at time zone 'Europe/Amsterdam', 'YYYY-MM-DD'); names text; cnt int; msgs jsonb := '[]'; fam uuid;
+begin
+  for s in select ps.*, m.role from public.push_subs ps join public.members m on m.user_id = ps.user_id and m.family_id = ps.family_id
+           join public.families f on f.id = ps.family_id and f.disabled_at is null
+           where coalesce((ps.prefs->>'remind')::boolean, false) and coalesce((ps.prefs->>'hour')::int, 18) = h loop
+    select string_agg(k.name, ' en ' order by k.sort, k.created_at), count(*) into names, cnt
+      from public.kids k left join public.progress p on p.kid_id = k.id
+      where k.family_id = s.family_id
+        and (coalesce(jsonb_array_length(s.prefs->'kids'), 0) = 0 or (s.prefs->'kids') ? k.id::text)
+        and coalesce((p.data#>>array['timeDays', dag])::int, 0) = 0 and coalesce(p.data#>>'{day,d}', '') <> dag
+        and exists (select 1 from public.lists l where l.family_id = k.family_id and l.active and jsonb_array_length(l.words) > 0
+                      and (coalesce(array_length(l.kid_ids, 1), 0) = 0 and (l.kid_id is null or l.kid_id = k.id) or k.id = any(l.kid_ids)));
+    if coalesce(cnt, 0) = 0 then continue; end if;
+    msgs := msgs || jsonb_build_object('endpoint', s.endpoint, 'p256dh', s.p256dh, 'auth', s.auth,
+      'title', '✏️ Tijd voor je woordjes!',
+      'body', names || case when cnt = 1 then ' heeft' else ' hebben' end || ' vandaag nog niet geoefend.',
+      'url', './', 'tag', 'remind');
+    fam := s.family_id;
+  end loop;
+  perform public.push_dispatch('remind', case when jsonb_array_length(msgs) = 1 then fam end, msgs);
+  delete from public.push_log where at < now() - interval '60 days';
+  return jsonb_array_length(msgs);
+end $$;
+
+do $$ begin
+  perform cron.unschedule(jobid) from cron.job where jobname in ('woordjespot-push-lijsten', 'woordjespot-push-herinnering');
+  perform cron.schedule('woordjespot-push-lijsten', '*/5 * * * *', 'select public.push_lists_due()');
+  perform cron.schedule('woordjespot-push-herinnering', '1 * * * *', 'select public.push_remind()');
+end $$;
+
 -- ---------- rechten ----------
 -- Alle functies eerst dicht voor iedereen, daarna alleen open wat de app nodig heeft.
 do $$ declare f record; begin
@@ -1020,10 +1364,18 @@ grant execute on function public.create_family(text, text), public.join_family(t
   public.pin_error(text), public.ping(), public.is_admin(), public.admin_overview(),
   public.admin_set_mail(text, text, boolean, text), public.admin_test_mail(), public.my_status(),
   public.admin_set_family_active(uuid, boolean), public.admin_delete_account(uuid),
-  public.kids_with_pin(), public.kid_unlock(uuid, text, boolean), public.kid_lock(uuid), public.reset_kid_pin(uuid)
+  public.kids_with_pin(), public.kid_unlock(uuid, text, boolean), public.kid_lock(uuid), public.reset_kid_pin(uuid),
+  public.push_public_key(), public.push_save(text, text, text, jsonb), public.push_mine(text), public.push_remove(text),
+  public.push_test(text), public.practice_done(uuid, int, int, int, text, text)
   to authenticated;
+-- alleen voor de Edge Function `meldingen` (service role)
+revoke execute on function public.push_keys_get(), public.push_keys_init(text, text, text), public.push_gone(text[]) from authenticated;
+grant execute on function public.push_keys_get(), public.push_keys_init(text, text, text), public.push_gone(text[]) to service_role;
 grant execute on function public.ping() to anon;
 revoke execute on function public.rand_code(int), public.fresh_code(int), public.kid_code_trigger(),
   public.pin_ok(uuid, text), public.pin_try(uuid, text), public.make_backups(), public.can_practice(uuid),
+  public.mail_layout(text, text, text, text, text, text),
   public.send_mail(text, text), public.notify_new_user(), public.notify_new_parent(),
-  public.send_family_mail(uuid, text, text), public.team_goal_check(uuid, int) from public, anon, authenticated;
+  public.send_family_mail(uuid, text, text), public.team_goal_check(uuid, int),
+  public.lists_push_due(), public.push_dispatch(text, uuid, jsonb), public.push_family(uuid, text, text, text, uuid[], text, text),
+  public.push_lists_due(), public.push_remind() from public, anon, authenticated;

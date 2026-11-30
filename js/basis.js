@@ -35,13 +35,34 @@ const ssSet = (k, v) => { try { v === null ? sessionStorage.removeItem(k) : sess
 const errMsg = e => { const m = String(e?.message || e || ""); return m.length && m.length < 140 ? m : "Er ging iets mis. Probeer het opnieuw."; };
 
 const LANGS = {
-  fr: { name: "Frans",  code: "FR", keys: ["é","è","ê","à","â","ç","ô","û","ù","î","ï","ë","œ"], good: ["Très bien !","Parfait !","Bravo !","Super !"] },
-  de: { name: "Duits",  code: "DE", keys: ["ä","ö","ü","ß","Ä","Ö","Ü"], good: ["Sehr gut!","Super!","Toll!","Klasse!"] },
-  en: { name: "Engels", code: "EN", keys: [], good: ["Great!","Well done!","Awesome!","Nice!"] },
-  es: { name: "Spaans", code: "ES", keys: ["á","é","í","ó","ú","ñ","ü","¿","¡"], good: ["¡Muy bien!","¡Genial!","¡Perfecto!"] },
-  la: { name: "Latijn", code: "LA", keys: ["ā","ē","ī","ō","ū"], good: ["Optime!","Bene!","Euge!"] },
-  gr: { name: "Grieks", code: "GR", keys: [], good: ["Εὖ γε!","Καλῶς!"] }
+  fr: { flag: "🇫🇷", name: "Frans",  code: "FR", keys: ["é","è","ê","à","â","ç","ô","û","ù","î","ï","ë","œ"], good: ["Très bien !","Parfait !","Bravo !","Super !"] },
+  de: { flag: "🇩🇪", name: "Duits",  code: "DE", keys: ["ä","ö","ü","ß","Ä","Ö","Ü"], good: ["Sehr gut!","Super!","Toll!","Klasse!"] },
+  en: { flag: "🇬🇧", name: "Engels", code: "EN", keys: [], good: ["Great!","Well done!","Awesome!","Nice!"] },
+  es: { flag: "🇪🇸", name: "Spaans", code: "ES", keys: ["á","é","í","ó","ú","ñ","ü","¿","¡"], good: ["¡Muy bien!","¡Genial!","¡Perfecto!"] },
+  la: { flag: "🏛️", name: "Latijn", code: "LA", keys: ["ā","ē","ī","ō","ū"], good: ["Optime!","Bene!","Euge!"] },
+  gr: { flag: "🏛️", name: "Grieks", code: "GR", keys: [], good: ["Εὖ γε!","Καλῶς!"] }
 };
+// Raad het vak van een woordenlijst: eerst de naam van de lijst ("Duits H3"), anders de woordjes zelf (lidwoorden, letters).
+const LANG_HINTS = {
+  de: [/^(der|die|das|den|dem|ein|eine|sich) /, /[äöüß]/],
+  fr: [/^(le|la|les|un|une|des|du|se) |^l['’]|^s['’]/, /[èêàâçôûùîïœ]/],
+  en: [/^(the|to|a|an) /],
+  es: [/^(el|los|las|unos|unas) /, /[ñ¿¡áíóú]/]
+};
+function guessLang(title, words) {
+  const t = String(title || "").toLowerCase();
+  const named = Object.entries(LANGS).filter(([, L]) => new RegExp(`(^|[^a-z])${L.name.toLowerCase()}([^a-z]|$)`).test(t)).map(([c]) => c);
+  if (named.length === 1) return named[0];
+  const score = {};
+  for (const w of words || []) {
+    const v = String(w.vt || "").trim().toLowerCase();
+    for (const [c, res] of Object.entries(LANG_HINTS)) if (res.some(re => re.test(v))) score[c] = (score[c] || 0) + 1;
+  }
+  const [a, b] = Object.entries(score).sort((x, y) => y[1] - x[1]);
+  if (!a) return null;
+  const n = (words || []).filter(w => w.vt).length;
+  return a[1] >= Math.min(3, Math.ceil(n / 2)) && a[1] >= 2 * (b?.[1] || 0) ? a[0] : null;
+}
 const AVATARS = ["🦊","🦉","🐼","🐯","🐸","🦄","🐙","🚀","⚽","🏸","🎧","🌟","🐴","🐶","🐱","🎨"];
 const COLORS = 6;
 const DEFAULT_SETTINGS = { dailyCap: 150, goalMail: true, team: { enabled: true, goal: 800, prize: "Samen naar de film", spent: 0 } };
@@ -72,8 +93,10 @@ const isOpen = id => !!id && (isParent() || myKid() === id || isDevice());
 const settings = () => Object.assign(clone(DEFAULT_SETTINGS), S.family?.settings || {}, { team: Object.assign(clone(DEFAULT_SETTINGS.team), S.family?.settings?.team || {}) });
 const kidById = id => S.kids.find(k => k.id === id);
 const prog = id => ((S.progress[id] ||= { data: emptyProgress(), rev: 0 }).data);
+// Voor welke kinderen een lijst is: kid_ids (sinds v45, één of meer kinderen), anders kid_id (één kind), anders null = alle kinderen.
+const listKids = l => l.kid_ids?.length ? l.kid_ids : l.kid_id ? [l.kid_id] : null;
 const listsFor = (kid, lang, onlyActive) => Object.values(S.lists)
-  .filter(l => (l.kid_id === kid || !l.kid_id) && (!lang || l.lang === lang) && (!onlyActive || l.active !== false))
+  .filter(l => (!listKids(l) || listKids(l).includes(kid)) && (!lang || l.lang === lang) && (!onlyActive || l.active !== false))
   .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 const teamPot = () => Math.max(0, S.kids.reduce((s, k) => s + (prog(k.id).teamEarned || 0), 0) - (settings().team.spent || 0));
 const kidColor = k => `var(--c${(k?.color || 0) % COLORS})`;
@@ -187,7 +210,6 @@ async function refresh() {
   try {
     helloDevice(); await loadMember(); if (!S.member) throw new Error("afgemeld");
     await loadAll();
-    if (S.view === "kid" && !isOpen(S.kidId)) { S.view = "home"; lsSet("wp-open", null); }  // code gewist door een ouder
     if (liveViews.has(S.view) && !S.modal && !S.tour) render();
   }
   catch { try { await loadMember(); if (!S.member) route(); } catch {} }  // bijv. telefoon afgemeld door een nieuwe code
@@ -293,7 +315,7 @@ function saveProgress(kid) {
   })();
 }
 function flushPending() { for (const kid of Object.keys(pend)) if (pend[kid]?.n && !saving[kid] && isOpen(kid)) saveProgress(kid); }
-// De server zegt dat deze telefoon niet (meer) open staat voor dit kind, bijv. omdat een ouder de code heeft gewist.
+// De server weigert punten voor dit kind (zou zonder geheime code niet meer moeten gebeuren): punten blijven bewaard.
 function codeLost(kid) {
   if (lsGet("wp-open") === kid) lsSet("wp-open", null);
   if (S.kidId === kid && S.view === "kid") { S.view = "home"; render(); }
@@ -344,18 +366,21 @@ function jarSVG(k, fill) {
     <defs><clipPath id="${id}"><path d="M22 38 h76 q8 0 8 10 v94 q0 12 -12 12 h-68 q-12 0 -12 -12 v-94 q0 -10 8 -10z"/></clipPath></defs>
     <rect x="30" y="16" width="60" height="20" rx="6" fill="${col}"/>
     <rect x="26" y="30" width="68" height="10" rx="4" fill="${col}" opacity=".75"/>
-    <g clip-path="url(#${id})"><rect x="0" y="${y.toFixed(1)}" width="120" height="${(h + 4).toFixed(1)}" fill="var(--gold-bg)"/>${nuts.join("")}</g>
-    <path d="M22 38 h76 q8 0 8 10 v94 q0 12 -12 12 h-68 q-12 0 -12 -12 v-94 q0 -10 8 -10z" fill="none" stroke="var(--muted)" stroke-width="3"/>
+    <g clip-path="url(#${id})"><rect x="0" y="${y.toFixed(1)}" width="120" height="${(h + 4).toFixed(1)}" fill="var(--jar-fill)"/>${nuts.join("")}</g>
+    <path d="M22 38 h76 q8 0 8 10 v94 q0 12 -12 12 h-68 q-12 0 -12 -12 v-94 q0 -10 8 -10z" fill="none" stroke="var(--jar-line)" stroke-width="3"/>
     <path d="M24 56 v70" stroke="var(--card)" stroke-width="4" stroke-linecap="round" opacity=".7"/>
   </svg>`;
 }
-const brandMark = () => `<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="12" y="2.5" width="16" height="5" rx="1.8" fill="var(--accent)"/><path d="M9.5 9h21q3.5 0 3.5 3.5v19.5q0 4-4 4H10q-4 0-4-4V12.5Q6 9 9.5 9z" fill="var(--gold-bg)" stroke="var(--ink)" stroke-width="2.2"/><g font-family="var(--font-display)" font-weight="800" font-size="7.5" text-anchor="middle" fill="var(--card)"><g transform="rotate(4 20 19)"><rect x="15.5" y="14.5" width="9" height="9" rx="2" fill="var(--c2)"/><text x="20" y="21.6">a</text></g><g transform="rotate(-8 14.5 28)"><rect x="10" y="23.5" width="9" height="9" rx="2" fill="var(--c0)"/><text x="14.5" y="30.4">é</text></g><g transform="rotate(7 25.5 28.5)"><rect x="21" y="24" width="9" height="9" rx="2" fill="var(--c1)"/><text x="25.5" y="31">ß</text></g></g></svg>`;
+/* Logo (sinds versie 30): de eigen logo-afbeelding van Noud (icons/logo.png). Klein in de bovenbalk, groot op het welkomstscherm. */
+const brandMark = (big, tag = "div") => big
+  ? `<${tag} class="logo logo-lg"><img src="icons/logo.png" alt="Woordjespot" width="360" height="182"></${tag}>`
+  : `<${tag} class="logo"><img src="icons/logo-klein.png" alt="Woordjespot" width="96" height="48"></${tag}>`;
 function topBar(title, back) {
   const help = ["home", "kid", "parent"].includes(S.view) ? `<button class="btn-ghost btn-sm help-btn" data-act="help" aria-label="Uitleg: hoe werkt Woordjespot?">?</button>` : "";
-  const right = S.view === "home" && isParent() ? `<div class="row" style="gap:6px;flex-wrap:nowrap">${help}<button class="btn-ghost btn-sm" data-act="open-parent">Beheer</button></div>` : help || `<span style="width:64px"></span>`;
+  const right = S.view === "home" && isParent() ? `<div class="top-actions">${help}<button class="btn-ghost btn-sm" data-act="open-parent">Beheer</button></div>` : help || `<span class="top-spacer"></span>`;
   return `<div class="top">
-    ${back ? `<button class="btn-ghost btn-sm" data-act="${back}">← Terug</button>` : `<div class="brand">${brandMark()}<h1>Woordjespot</h1></div>`}
-    ${title ? `<h2 style="flex:1;text-align:center;font-size:1.1rem">${esc(title)}</h2>` : ""}
+    ${back ? `<button class="btn-ghost btn-sm" data-act="${back}">← Terug</button>` : `<div class="brand">${brandMark(false, "h1")}</div>`}
+    ${title ? `<h2 class="top-title">${esc(title)}</h2>` : ""}
     ${right}
   </div>`;
 }

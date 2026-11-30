@@ -35,12 +35,15 @@ function buildQueue(kid) {
   }
   return { all: uniq, queue: out.map(w => ({ w, dir: S.sel.dir === "mix" ? pick(["nl2vt", "vt2nl"]) : S.sel.dir })) };
 }
-function startPractice() {
-  const { all, queue } = buildQueue(S.kidId);
+// Een rondje starten. Zonder argument: de gewone gewogen keuze uit de gekozen lijsten.
+// Met { all, queue, mode, lang, tricky: true }: een rondje met alleen de lastige woorden van het vorige rondje (bundel 2).
+function startPractice(opt) {
+  const { all, queue } = opt || buildQueue(S.kidId);
   if (!queue.length) { toast("Deze lijst heeft nog geen woorden"); return; }
-  let mode = S.sel.mode;
+  let mode = opt?.mode || S.sel.mode;
   if (mode === "mc" && all.length < 4) { mode = "type"; toast("Te weinig woorden om te kiezen, we gaan typen"); }
-  S.practice = { lang: S.sel.lang, mode, all, queue, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now() };
+  S.practice = { lang: opt?.lang || S.sel.lang, mode, all, queue, n: queue.length, retry: [], firstGood: 0, fixed: 0, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now(),
+    log: {}, tricky: !!opt?.tricky };
   prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
 }
 function cur() { const P = S.practice, q = P.queue[P.i]; return { q, prompt: q.dir === "nl2vt" ? q.w.nl : q.w.vt, answer: q.dir === "nl2vt" ? q.w.vt : q.w.nl }; }
@@ -124,15 +127,44 @@ function answer(result, given) {
   else if (result === "good") msg = pick(L.good.concat(["Goed zo!", "Knap!"]));
   else msg = pick(["Helaas", "Net niet", "Oeps"]);
   const r = award(kind === "near" ? "near" : kind === "good" ? "good" : "bad");
+  noteRetry(kind !== "bad");
   P.state = "answered"; P.fb = { kind: kind === "good" ? "ok" : kind === "near" ? "near" : "no", msg, delta: r.delta, notes: r.notes, given };
   render();
-  if (kind === "good" && !r.notes.length && P.mode === "mc") { clearTimeout(P.t); P.t = setTimeout(() => { if (S.practice === P && P.state === "answered") next(); }, 1100); }
+  // Kiezen en Typen: na een goed antwoord vanzelf door (Kiezen 1,1 s; Typen of met de reeksmelding 🔥 X op rij 1,6 s, zodat je die nog leest).
+  // Bijna goed, fout en andere meldingen (gekend, comeback, dagmaximum) wachten op een tik.
+  const onlyStreak = r.notes.every(n => n.startsWith("🔥"));
+  if (kind === "good" && onlyStreak && (P.mode === "mc" || P.mode === "type")) { clearTimeout(P.t); P.t = setTimeout(() => { if (S.practice === P && P.state === "answered") next(); }, P.mode === "mc" && !r.notes.length ? 1100 : 1600); }
   else document.querySelector('[data-act="next"]')?.focus();
 }
+/* Foute woorden herhalen (sinds versie 28): een woord dat fout gaat (of "Wist ik nog niet" bij Flitsen)
+   komt aan het eind van het rondje nog een keer terug, in dezelfde richting. Gaat het dan weer fout,
+   dan nog één keer: hooguit RETRY_MAX keer extra per woord, zodat een rondje nooit eindeloos doorgaat.
+   Bijna goed telt als goed. Het eindscherm telt alleen de eerste poging (firstGood van n). */
+const RETRY_MAX = 2;
+function noteRetry(ok) {
+  const P = S.practice, q = P.queue[P.i];
+  // Bundel 2: per woord en richting bijhouden hoe elke poging ging (fout of "Wist ik nog niet" = lastig; bijna goed telt als goed)
+  const lk = q.dir + "|" + norm(q.w.vt) + "|" + norm(q.w.nl), e = (P.log[lk] ||= { w: q.w, dir: q.dir, bad: 0, last: null, order: Object.keys(P.log).length });
+  if (!ok) e.bad++; e.last = ok;
+  if (!q.again && ok) P.firstGood++;
+  if (q.again && ok) P.fixed++;
+  if (!ok && (q.again || 0) < RETRY_MAX) P.retry.push({ w: q.w, dir: q.dir, again: (q.again || 0) + 1 });
+}
+const retryNext = P => P.i + 1 >= P.queue.length && P.retry.length > 0;
 function next() {
   const P = S.practice; clearTimeout(P.t);
-  if (P.i + 1 >= P.queue.length) { S.view = "done"; render(); celebrate(P.good >= P.queue.length * 0.7 ? 140 : 60); return; }
+  if (retryNext(P)) { P.queue.push(...shuffle(P.retry)); P.retry = []; }
+  if (P.i + 1 >= P.queue.length) { S.view = "done"; render(); celebrate(P.firstGood >= P.n * 0.7 ? 140 : 60); pushDone(P); return; }
   P.i++; prepQ(); render(); focusAnswer();
+}
+// Lastige woorden van dit rondje: minstens één keer fout (of "Wist ik nog niet" bij Flitsen), in de volgorde waarin ze kwamen.
+// fixed = de laatste poging ging goed (bij de herhaling); anders nog fout.
+function trickyWords(P) { return Object.values(P.log || {}).filter(e => e.bad > 0).sort((a, b) => a.order - b.order).map(e => ({ w: e.w, dir: e.dir, fixed: e.last === true })); }
+// Nieuw rondje met alleen de lastige woorden (zelfde vorm, richting per woord; de antwoordpool voor Kiezen blijft die van het vorige rondje).
+function startTricky() {
+  const P = S.practice; if (!P || S.view !== "done") return;
+  const t = trickyWords(P); if (!t.length) return;
+  startPractice({ all: P.all, queue: t.map(x => ({ w: x.w, dir: x.dir })), mode: P.mode, lang: P.lang, tricky: true });
 }
 function hintText(ans) {
   const first = String(ans).split(/\s*[\/;]\s*/)[0].trim();
@@ -160,35 +192,50 @@ function viewPractice() {
     const keys = q.dir === "nl2vt" ? L.keys : [];
     body = `<div class="qword">${esc(prompt)}</div>
       <form data-form="type" class="stack" autocomplete="off">
-        <input id="ans" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Typ in het ${esc(toLang)}" ${P.state === "answered" ? "disabled" : ""} value="${esc(P.fb?.given || "")}">
+        <input id="ans" aria-label="Jouw vertaling" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Typ in het ${esc(toLang)}" ${P.state === "answered" ? "disabled" : ""} value="${esc(P.fb?.given || "")}">
         ${keys.length && P.state === "ask" ? `<div class="keys">${keys.map(c => `<button type="button" data-act="key" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
         ${P.state === "ask" ? `<div class="hintrow"><button type="button" class="btn-ghost" data-act="hint" ${P.hint ? "disabled" : ""}>${P.hint ? `Hint: ${esc(hintText(ans))}` : "Hint"}</button><button class="btn-primary" type="submit">Check</button></div>` : ""}
       </form>`;
   }
-  const fb = P.fb ? `<div class="fb ${P.fb.kind} pop">${esc(P.fb.msg)} <span class="pts-pop">${P.fb.delta > 0 ? "+" + P.fb.delta : P.fb.delta < 0 ? P.fb.delta : ""}</span>
+  const fb = P.fb ? `<div class="fb ${P.fb.kind} pop" role="status">${esc(P.fb.msg)} <span class="pts-pop">${P.fb.delta > 0 ? "+" + P.fb.delta : P.fb.delta < 0 ? P.fb.delta : ""}</span>
       ${P.fb.kind !== "ok" ? `<span class="ans">Het juiste antwoord: <b>${esc(ans)}</b></span>` : ""}
       ${P.fb.notes.map(n => `<span class="ans">${esc(n)}</span>`).join("")}</div>` : "";
-  return `<div ${kidStyle(k)} class="stack-lg">
-    <div class="ptop"><button class="btn-ghost btn-sm" data-act="quit" aria-label="Stoppen">✕</button><div class="bar"><i style="width:${pct(P.i + (P.state === "answered" ? 1 : 0), P.queue.length)}%"></i></div><span class="num small">${P.i + 1}/${P.queue.length}</span>${P.streak >= 2 ? `<span class="streak">🔥${P.streak}</span>` : ""}<span class="num pts-chip">${P.pts > 0 ? "+" : ""}${P.pts}</span></div>
+  return `<div ${kidStyle(k)} class="stack-lg practice-screen">
+    <header class="practice-heading"><button class="btn-ghost btn-sm" data-act="quit" aria-label="Stoppen met oefenen">✕</button><h1>${P.mode === "flash" ? "Flitsen" : P.mode === "mc" ? "Kiezen" : "Typen"}</h1></header>
+    <div class="ptop practice-progress"><div class="bar" role="progressbar" aria-label="Voortgang van deze ronde" aria-valuemin="0" aria-valuemax="${P.queue.length}" aria-valuenow="${P.i + (P.state === "answered" ? 1 : 0)}"><i style="width:${pct(P.i + (P.state === "answered" ? 1 : 0), P.queue.length)}%"></i></div><span class="num small">${P.i + 1} / ${P.queue.length}</span><span class="num pts-chip" aria-label="${P.pts} punten in deze ronde">${P.pts > 0 ? "+" : ""}${P.pts} pt</span>${P.streak >= 2 ? `<span class="streak practice-streak">🔥 ${P.streak} op rij</span>` : ""}</div>
     <div class="qcard">
-      <div class="label">${P.mode === "flash" ? "Weet je het?" : `Vertaal naar het ${esc(toLang)}`}</div>
+      ${q.again ? `<div class="again small">🔁 Nog een keer: deze ging net fout</div>` : ""}
+      <div class="label">${vakVlag(q.dir === "nl2vt" ? P.lang : "nl")} ${P.mode === "flash" ? "Weet je het?" : `Vertaal naar het ${esc(toLang)}`}</div>
       ${body}${fb}
-      ${P.state === "answered" ? `<button class="btn-primary btn-block" data-act="next">${P.i + 1 >= P.queue.length ? "Klaar!" : "Volgende"}</button>` : ""}
+      ${P.state === "answered" ? `<button class="btn-primary btn-block" data-act="next">${retryNext(P) ? "Nog even de foute woorden" : P.i + 1 >= P.queue.length ? "Klaar!" : "Volgende"}</button>` : ""}
     </div>
   </div>`;
 }
 function viewDone() {
   const P = S.practice, k = kidById(S.kidId), p = prog(k.id);
-  const remaining = Math.max(0, k.goal - p.points), score = P.good / P.queue.length;
+  const remaining = Math.max(0, k.goal - p.points), score = P.firstGood / P.n, tricky = trickyWords(P);
   const title = score === 1 ? "Foutloos!" : score >= .7 ? "Goed gedaan!" : "Lekker geoefend!";
-  return `<div ${kidStyle(k)} class="stack-lg">${topBar("", "kid")}
-    <div class="card stack" style="text-align:center">
-      <h1>${title}</h1>
-      <div><span class="num bigpts" style="color:var(--kid)">${P.pts > 0 ? "+" : ""}${P.pts}</span> <span class="muted">punten</span></div>
-      <p>${P.good} van de ${P.queue.length} goed${P.best >= 3 ? ` · langste reeks ${P.best}` : ""}${P.mastered ? ` · ${P.mastered} ${P.mastered === 1 ? "woord" : "woorden"} nu gekend` : ""}</p>
-      <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
-      <p class="small">${remaining ? `Nog ${remaining} punten tot ${esc(k.prize)}` : "Je pot is vol! Claim je prijs."}</p>
+  return `<div ${kidStyle(k)} class="stack-lg done-screen">${visualTopBar("", "kid")}
+    <div class="done-heading"><span class="done-star" aria-hidden="true">✦</span><h1>${title}</h1><p>Weer een ronde voor je pot.</p></div>
+    <div class="card stack done-card"><p class="label">Punten deze ronde</p><div><span class="num bigpts done-pts">${P.pts > 0 ? "+" : ""}${P.pts}</span> <span class="muted">punten</span></div>
+      <div class="done-stats"><div><b class="num">${P.firstGood}/${P.n}</b><span>meteen goed</span></div><div><b class="num">${P.fixed}</b><span>bij herhaling goed</span></div></div>
+      ${P.best >= 3 ? `<p class="small">🔥 Langste reeks: ${P.best} goed op rij</p>` : ""}${P.mastered ? `<p class="small">${P.mastered} ${P.mastered === 1 ? "woord" : "woorden"} nu gekend</p>` : ""}
     </div>
-    <div class="grid2"><button class="btn-ghost" data-act="kid">Terug</button><button class="btn-primary" data-act="start">Nog een rondje</button></div>
+    ${trickyHtml(P)}
+    <section class="card done-pot"><div aria-hidden="true">${playfulJar(k.goal > 0 ? p.points/k.goal : 0)}</div><div class="stack"><span class="label">Jouw pot</span><h2>${p.points} punten</h2>${k.goal > 0 ? `<div class="bar"><i style="width:${pct(p.points,k.goal)}%"></i></div><p class="small">${remaining ? `Nog ${remaining} punten tot ${esc(k.prize || "je beloning")}` : "Je pot is vol! Claim je prijs."}</p>` : '<p class="small">Je ouder kan een spaardoel instellen.</p>'}</div></section>
+    <div class="stack done-actions">${tricky.length ? `<button class="btn-primary btn-block btn-lg" data-act="practice-tricky">Oefen lastige woorden <span aria-hidden="true">→</span></button><button class="btn-block done-again" data-act="start">Nog een ronde</button>` : `<button class="btn-primary btn-block btn-lg" data-act="start">Nog een ronde <span aria-hidden="true">→</span></button>`}<button class="btn-ghost btn-block" data-act="kid">Terug naar mijn pot</button></div>
   </div>`;
+}
+
+/* Bundel 2: kaart "Nog even oefenen" op het eindscherm (opmaak: ChatGPT). Maximaal drie meteen zichtbaar, de rest onder "Bekijk alle …". */
+function trickyHtml(P) {
+  const t = trickyWords(P); if (!t.length) return "";
+  const from = q => q.dir === "nl2vt" ? q.w.nl : q.w.vt, to = q => q.dir === "nl2vt" ? q.w.vt : q.w.nl;
+  const item = q => `<li class="tricky-item"><span class="tricky-q">${esc(from(q))}</span><span class="tricky-a"><span class="tricky-arrow" aria-hidden="true">→ </span>${esc(to(q))}</span><span class="tricky-st small">${q.fixed ? "✓ bij herhaling goed" : "✕ nog lastig"}</span></li>`;
+  const flash = P.mode === "flash";
+  return `<section class="card stack tricky-card" aria-labelledby="tricky-title"><h2 id="tricky-title">Nog even oefenen</h2>
+    <p class="small">${flash ? "Deze woorden wist je in deze ronde nog niet (je keek ze zelf na)." : "Deze woorden gingen in deze ronde minstens één keer fout."}</p>
+    <ul class="tricky-list">${t.slice(0, 3).map(item).join("")}</ul>
+    ${t.length > 3 ? `<details class="tricky-more"><summary>Bekijk alle ${t.length} woorden</summary><ul class="tricky-list">${t.slice(3).map(item).join("")}</ul></details>` : ""}
+  </section>`;
 }

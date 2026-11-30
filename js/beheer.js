@@ -4,6 +4,10 @@
 "use strict";
 
 /* ---------- beheer (alleen ouders) ---------- */
+/* Inklapbare blokken bij Kinderen blijven open na opnieuw tekenen (kleur, plaatje, punten). */
+const KID_OPEN = {};
+function kidOpen(id, part) { return KID_OPEN[id + ":" + part] ? `data-id="${id}" data-part="${part}" open` : `data-id="${id}" data-part="${part}"`; }
+document.addEventListener("toggle", e => { const d = e.target; if (d.matches && d.matches("details.kid-extra[data-part]")) KID_OPEN[d.dataset.id + ":" + d.dataset.part] = d.open; }, true);
 function devicesHtml(dis) {
   const n = S.deviceCount, list = S.devices;
   let rows = "";
@@ -21,8 +25,8 @@ function devicesHtml(dis) {
       const sub = [d.label && d.device ? esc(d.device) : "", d.device ? "" : "nog niet geopend sinds de laatste update",
         "gekoppeld " + esc(fmtWhen(d.since)), d.seen ? "laatst gebruikt " + esc(fmtWhen(d.seen)) : ""].filter(Boolean).join(" · ");
       return `<div class="lrow devrow"><span class="devicon" aria-hidden="true">${icon}</span><div class="t"><b>${esc(title)}</b>
-          <span class="small">${who}</span><span class="small muted" style="display:block">${sub}</span>
-          <details><summary class="small">Naam geven</summary><div class="grid2" style="margin-top:6px"><input id="dl-${d.id}" maxlength="40" value="${esc(d.label || "")}" placeholder="Bijv. telefoon van ${esc(kid?.name || "Sam")}" aria-label="Naam voor deze telefoon"><button class="btn-sm" data-act="label-device" data-dev="${d.id}" ${dis}>Opslaan</button></div></details></div>
+          <span class="small">${who}</span><span class="small muted">${sub}</span>
+          <details><summary class="small">Naam geven</summary><div class="grid2 mt-2"><input id="dl-${d.id}" maxlength="40" value="${esc(d.label || "")}" placeholder="Bijv. telefoon van ${esc(kid?.name || "Sam")}" aria-label="Naam voor deze telefoon"><button class="btn-sm" data-act="label-device" data-dev="${d.id}" ${dis}>Opslaan</button></div></details></div>
         <button class="btn-sm btn-danger" data-act="remove-device" data-dev="${d.id}" ${dis}>${S.confirmDev === d.id ? "Echt ontkoppelen?" : "Ontkoppelen"}</button></div>`;
     }).join("");
   }
@@ -36,38 +40,46 @@ function viewParent() {
   const tabs = [["kids", "Kinderen"], ["lists", "Woordenlijsten"], ["settings", "Instellingen"]];
   let body = "";
   if (S.parentTab === "kids") {
-    body = S.kids.map(k0 => {
+    body = draftsNoticeHtml() + S.kids.map(k0 => {
       const k = kidEdit(k0), p = prog(k.id);
       return `<div class="card stack" ${kidStyle(k)}>
         <div class="row between"><div class="row">${avatarHtml(k, 40)}<h3>${esc(k.name)}</h3></div><span class="num">${p.points} pt</span></div>
-        ${timeHtml(p)}
+        ${parentKidSummaryHtml(k0, p)}
+        <details class="kid-extra" ${kidOpen(k.id, "tijd")}><summary>Oefentijd bekijken</summary>${timeHtml(p)}</details>
+        <details class="kid-extra kid-beheer" ${kidOpen(k.id, "beheer")}${kidDirty(k0) && !KID_OPEN[k.id + ":beheer"] ? " open" : ""}><summary>Gegevens en beloning aanpassen</summary><div class="stack mt-2">
         <div class="grid2">
           <div class="field"><label class="label" for="n-${k.id}">Naam</label><input id="n-${k.id}" value="${esc(k.name)}" maxlength="30"></div>
           <div class="field"><label class="label" for="g-${k.id}">Punten nodig</label><input id="g-${k.id}" type="number" min="10" step="10" inputmode="numeric" value="${k.goal}"></div>
         </div>
         <div class="field"><label class="label" for="pr-${k.id}">Prijs</label><input id="pr-${k.id}" value="${esc(k.prize)}" maxlength="80"></div>
-        <div class="field"><span class="label">Vakken</span><div class="langchecks">${Object.entries(LANGS).map(([c, L]) => `<label><input type="checkbox" id="lg-${k.id}-${c}" ${k.langs?.includes(c) ? "checked" : ""}> ${L.name}</label>`).join("")}</div></div>
+        <div class="field"><span class="label">Vakken</span><div class="langchecks">${Object.entries(LANGS).map(([c, L]) => `<label><input type="checkbox" id="lg-${k.id}-${c}" ${k.langs?.includes(c) ? "checked" : ""}> ${vakVlag(c)}${esc(L.name)}</label>`).join("")}</div></div>
+        <details class="kid-extra" ${kidOpen(k.id, "kleur")}><summary>Kleur en plaatje</summary><div class="stack mt-2">
         <div class="field"><span class="label">Kleur</span><div class="swatches">${Array.from({ length: COLORS }, (_, i) => `<button type="button" data-act="color" data-id="${k.id}" data-v="${i}" aria-pressed="${(k.color || 0) === i}" style="background:var(--c${i})" aria-label="Kleur ${i + 1}"></button>`).join("")}</div></div>
         <div class="field"><span class="label">Plaatje ${k.photo ? "(nu een eigen foto)" : ""}</span><div class="avatars">${AVATARS.map(a => `<button type="button" data-act="avatar" data-id="${k.id}" data-v="${a}" aria-pressed="${!k.photo && k.avatar === a}" aria-label="Kies ${a}">${a}</button>`).join("")}</div>
           <p class="small muted">${esc(k.name)} kan zelf een foto kiezen door in het eigen scherm op het plaatje te tikken.${k.photo ? " Een plaatje hier kiezen haalt de foto weg." : ""}</p></div>
-        <div class="row"><span class="label">Punten</span>
+        </div></details><details class="kid-extra" ${kidOpen(k.id, "punten")}><summary>Punten aanpassen en prijzen</summary><div class="stack mt-2"><p class="small muted">Deze puntenknoppen passen de punten direct aan.</p>
+        <div class="row adj-row">
           <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="-10" ${dis}>−10</button>
           <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="10" ${dis}>+10</button>
           <button class="btn-sm" data-act="adj" data-id="${k.id}" data-v="50" ${dis}>+50</button>
           <button class="btn-sm btn-danger" data-act="adj-reset" data-id="${k.id}" ${dis}>Op 0</button></div>
-        <p class="small muted" style="margin-top:-6px">Punten bijgeven of afhalen telt niet mee voor de samen-pot.</p>
+        <p class="small muted">Punten bijgeven of afhalen telt niet mee voor de samen-pot.</p>
         ${p.claims?.length ? `<div class="small"><span class="label">Gekregen prijzen</span><ul class="history">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></div>` : ""}
+        </div></details>
         ${kidDirty(k0) ? `<p class="small"><b>Nog niet opgeslagen.</b> Tik op Opslaan om de wijzigingen te bewaren.</p>` : ""}
-        <div class="grid2"><button class="btn-danger" data-act="del-kid" data-id="${k.id}" ${dis}>${S.confirmDel === k.id ? "Echt verwijderen?" : "Verwijderen"}</button><button class="btn-primary" data-act="save-kid" data-id="${k.id}" ${dis}>Opslaan</button></div>
+        <div class="grid2"><button class="btn-danger" data-act="del-kid" data-id="${k.id}" ${dis}>${S.confirmDel === k.id ? "Echt verwijderen?" : "Verwijderen"}</button><button class="btn-primary" data-act="save-kid" data-id="${k.id}" ${dis}>Opslaan</button></div></div></details>
       </div>`;
     }).join("") + `<button class="btn-block" data-act="add-kid" ${dis}>+ Kind toevoegen</button>`;
   } else if (S.parentTab === "lists") {
     const used = [...new Set(S.kids.flatMap(k => k.langs || []).concat(Object.values(S.lists).map(l => l.lang)))].filter(l => LANGS[l]);
-    body = (used.length ? used : ["en"]).map(lang => {
-      const L = LANGS[lang], ls = Object.values(S.lists).filter(l => l.lang === lang).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    if (S.parentListKid && !kidById(S.parentListKid)) S.parentListKid = null;
+    const fk = kidById(S.parentListKid);
+    const groups = (used.length ? used : ["en"]).filter(lang => !fk || Object.values(S.lists).some(l => l.lang === lang && parentListMatches(l)));
+    body = draftsHtml() + parentListFilterHtml() + (fk && !groups.length ? `<div class="card stack"><p>Er zijn nog geen woordenlijsten voor <b>${esc(fk.name)}</b>.</p><button class="btn-ghost" data-act="kid-all-lists">Alle kinderen tonen</button></div>` : "") + groups.map(lang => {
+      const L = LANGS[lang], ls = Object.values(S.lists).filter(l => l.lang === lang).filter(parentListMatches).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       return `<div class="card stack">
-        <div class="row between"><h3>${esc(L.name)}</h3><button class="btn-primary btn-sm" style="--kid:var(--accent)" data-act="new-list" data-lang="${lang}">+ Nieuwe lijst</button></div>
-        <div>${ls.length ? ls.map(l => `<div class="lrow"><div class="t"><b>${esc(l.title)}</b><span class="small muted">${l.words?.length || 0} woorden · ${l.kid_id ? esc(kidById(l.kid_id)?.name || "?") : "alle kinderen"}${l.active === false ? " · verborgen" : ""}</span></div>
+        <div class="row between"><h3 class="vak-kop">${vakVlag(lang)}${esc(L.name)}</h3><button class="btn-primary btn-sm" data-act="new-list" data-lang="${lang}">+ Nieuwe lijst</button></div>
+        <div>${ls.length ? ls.map(l => `<div class="lrow"><div class="t"><b>${esc(l.title)}</b><span class="small muted">${l.words?.length || 0} woorden · ${listKidsLabel(l)}${l.active === false ? " · verborgen" : ""}</span></div>
           <button class="btn-sm btn-ghost" data-act="toggle-active" data-id="${l.id}" ${dis}>${l.active === false ? "Tonen" : "Verbergen"}</button>
           <button class="btn-sm" data-act="edit-list" data-id="${l.id}">Bewerk</button></div>`).join("") : `<p class="small muted">Nog geen lijsten.</p>`}</div>
       </div>`;
@@ -80,9 +92,9 @@ function viewParent() {
         <p class="small muted">Op de telefoon: open <b>${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>, tik op "Ik heb een code" en vul de code in. Of stuur deze link:</p>
         <div class="row"><input id="joinlink" readonly value="${esc(SITE + "#code=" + (S.codes?.join_code || ""))}"><button class="btn-sm" data-act="copy" data-target="joinlink">Kopieer</button></div>
         <details><summary class="small">Zelf een code kiezen</summary>
-          <div class="stack" style="margin-top:8px">
+          <div class="stack mt-2">
             <p class="small muted">6 tot 10 letters of cijfers. Kies iets wat niet makkelijk te raden is, want met deze code kom je in jullie gezin. Telefoons die al meedoen blijven aangemeld.</p>
-            <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. TIJGER77" aria-label="Eigen gezinscode" autocapitalize="characters" style="text-transform:uppercase"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
+            <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. TIJGER77" aria-label="Eigen gezinscode" autocapitalize="characters" class="upper"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
           </div></details>
         <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt een nieuwe gezinscode maken?" : "Nieuwe gezinscode laten maken"}</button></div>
       <div class="card stack"><h3>Twee ouders</h3>
@@ -98,21 +110,25 @@ function viewParent() {
         <h3>Mail als een doel gehaald is</h3>
         <label class="switch"><input type="checkbox" id="g-mail" ${st.goalMail !== false ? "checked" : ""}> Mail sturen als een kind het puntendoel haalt of de samen-pot vol is</label>
         <p class="small muted">De mail gaat naar het e-mailadres waarmee je inlogt, één keer per keer dat een pot vol raakt.</p>
-        <button class="btn-primary" style="--kid:var(--accent)" data-act="save-settings" ${dis}>Opslaan</button></div>
+        <button class="btn-primary" data-act="save-settings" ${dis}>Opslaan</button></div>
       <div class="card stack"><h3>Pincode voor prijzen</h3>
         <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt. Na 5 foute pogingen kan er 15 minuten geen prijs geclaimd worden.</p>
         <div class="grid2"><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="Nieuwe code (4-8 cijfers)" aria-label="Nieuwe pincode"><button data-act="save-pin" ${dis}>Wijzig code</button></div></div>
+      ${appCardHtml()}
       ${devicesHtml(dis)}
       <div class="footer"><button class="linkbtn" data-act="ask-logout">Uitloggen</button></div>`;
   }
-  return `<div style="--kid:var(--accent)">` + topBar("Beheer", "home") + `<div class="stack-lg">
-    <div class="ptabs">${tabs.map(([t, n]) => `<button class="btn-sm" data-act="ptab" data-v="${t}" aria-pressed="${S.parentTab === t}">${n}</button>`).join("")}</div>
+  return `<div class="parent-screen">` + visualTopBar("Beheer", "home") + `<div class="stack-lg">
+    <div class="page-heading"><h1>${S.parentTab === "kids" ? "Kinderen & beloningen" : S.parentTab === "lists" ? "Woordenlijsten" : "Alles voor jullie gezin"}</h1><p class="muted">${S.parentTab === "kids" ? "Ieder een eigen pot. Samen lekker oefenen." : S.parentTab === "lists" ? "De woordjes van school, klaar voor een ronde." : "Codes, sparen en telefoons op één plek."}</p></div><div class="ptabs">${tabs.map(([t, n]) => `<button class="btn-sm" data-act="ptab" data-v="${t}" aria-pressed="${S.parentTab === t}">${n}</button>`).join("")}</div>
     ${body}</div></div>`;
 }
 
 /* ---------- oefentijd (Beheer → Kinderen) ---------- */
 function fmtDur(secs) {
-  const m = Math.round((secs || 0) / 60);
+  // Onder de minuut in seconden (v54): anders stond een kort rondje als "0 min" terwijl er wel een balkje was.
+  const s = Math.round(Number(secs) || 0);
+  if (s > 0 && s < 30) return s + " sec";
+  const m = Math.round(s / 60);
   if (m < 60) return m + " min";
   return Math.floor(m / 60) + " u" + (m % 60 ? " " + (m % 60) + " min" : "");
 }
@@ -122,33 +138,61 @@ function timeHtml(p) {
   for (let i = 6; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i); last7.push({ d, s: days[dayKey(d)] || 0 }); }
   const week = last7.reduce((a, x) => a + x.s, 0), max = Math.max(...last7.map(x => x.s), 1);
   const names = ["zo", "ma", "di", "wo", "do", "vr", "za"];
-  return `<div class="stack" style="gap:6px"><span class="label">Oefentijd</span>
+  return `<div class="stack-sm"><span class="label">Oefentijd</span>
     <div class="timestats small"><span>Vandaag <b>${fmtDur(last7[6].s)}</b></span><span>Laatste 7 dagen <b>${fmtDur(week)}</b></span><span>Totaal <b>${fmtDur(p.time)}</b></span></div>
-    <div class="timebars" role="img" aria-label="Oefentijd per dag, laatste 7 dagen">${last7.map((x, i) => `<div class="tb" title="${names[x.d.getDay()]}: ${fmtDur(x.s)}"><span class="tb-v small">${x.s >= 30 ? Math.round(x.s / 60) : ""}</span><span class="tb-bar" style="height:${x.s ? Math.max(4, Math.round(x.s / max * 44)) : 2}px"></span><span class="tb-d small muted">${i === 6 ? "nu" : names[x.d.getDay()]}</span></div>`).join("")}</div>
-    <p class="small muted" style="margin:0">Minuten per dag. Pauzes tellen niet mee (hooguit anderhalve minuut per woord). Bijgehouden sinds 6 november 2026.</p></div>`;
+    <div class="timebars" role="img" aria-label="Oefentijd per dag, laatste 7 dagen">${last7.map((x, i) => `<div class="tb" title="${names[x.d.getDay()]}: ${fmtDur(x.s)}"><span class="tb-v small">${x.s >= 30 ? Math.round(x.s / 60) : x.s > 0 ? "<1" : ""}</span><span class="tb-bar" style="height:${x.s ? Math.max(4, Math.round(x.s / max * 44)) : 2}px"></span><span class="tb-d small muted">${i === 6 ? "nu" : names[x.d.getDay()]}</span></div>`).join("")}</div>
+    <p class="small muted">Minuten per dag (korter dan een minuut: &lt;1). Pauzes tellen niet mee (hooguit anderhalve minuut per woord). Bijgehouden sinds 6 november 2026.</p></div>`;
 }
 
-function openEdit(id, imp) {
-  if (id) {
-    const l = S.lists[id];
-    S.edit = { id, kid: l.kid_id || "", lang: l.lang, title: l.title, words: clone(l.words || []), active: l.active };
-  } else {
-    const lang = imp?.lang || S.newLang || "en";
-    const who = S.kids.filter(k => k.langs?.includes(lang));
-    const named = imp?.kidName ? S.kids.find(k => k.name.trim().toLowerCase() === imp.kidName.toLowerCase()) : null;
-    const kid = named ? named.id : imp?.kidName ? "" : who.length === 1 ? who[0].id : "";
-    S.edit = { id: null, kid, lang, title: imp?.title || "", words: imp?.words?.length ? imp.words : [{ nl: "", vt: "" }], active: true, imported: !!imp, kidMiss: imp?.kidName && !named ? imp.kidName : null };
-  }
-  S.view = "edit"; render(); scrollTo(0, 0);
+// Lijsteditor openen (sinds v46 met automatisch opslaan, zie js/lijstopslag.js). Een concept op dit apparaat wordt teruggezet.
+function openEdit(id, imp) { startEdit(makeEdit(id, imp)); }
+// Tekst "voor wie" in het lijstenoverzicht: alle kinderen, of de namen (in de volgorde van Beheer → Kinderen).
+function listKidsLabel(l) {
+  const ids = listKids(l);
+  if (!ids) return "alle kinderen";
+  const names = S.kids.filter(k => ids.includes(k.id)).map(k => esc(k.name));
+  if (!names.length) return "?";
+  if (S.kids.length > 1 && names.length === S.kids.length) return "alle kinderen";
+  return names.length === 1 ? names[0] : names.slice(0, -1).join(", ") + " en " + names[names.length - 1];
+}
+// Dubbele woordjes (v53): hetzelfde paar staat vaker in de lijst. Zelfde vergelijking als bij het oefenen
+// (buildQueue/selectedWordCount), dus hoofdletters en spaties maken niet uit. Geeft de rijnummers van de herhalingen.
+const pairKey = w => norm(w.vt) + "|" + norm(w.nl);
+function dupRows(words) {
+  const seen = new Set(), rows = new Set();
+  (words || []).forEach((w, i) => { if (!w.nl || !w.vt) return; const k = pairKey(w); if (seen.has(k)) rows.add(i); else seen.add(k); });
+  return rows;
+}
+// "Laten staan" onthouden per lijst op dit apparaat, met het aantal: komen er later nog dubbele bij, dan meldt de app het opnieuw.
+const dupKeyLS = E => "wp-dupok:" + (E.id || "nieuw");
+function dupKept(E, n) { if (E.dupKept === n) return true; try { return +localStorage.getItem(dupKeyLS(E)) === n; } catch (e) { return false; } }
+function keepDups(E, n) { E.dupKept = n; try { localStorage.setItem(dupKeyLS(E), String(n)); } catch (e) {} }
+function dupNoteHtml(n) {
+  return `<div class="dup-note" role="status" id="dup-note">
+        <p><b>${n} ${n === 1 ? "woordje staat" : "woordjes staan"} dubbel in deze lijst.</b> Ze zijn hieronder gemarkeerd. Bij het oefenen komt elk woord maar één keer voor. Laat je ze staan, dan tellen ze wel mee in het aantal woordjes van de lijst.</p>
+        <div class="grid2"><button type="button" data-act="dup-remove">Dubbele weghalen</button><button type="button" class="btn-ghost" data-act="dup-keep">Laten staan</button></div>
+      </div>`;
 }
 function viewEdit() {
-  const E = S.edit, L = LANGS[E.lang] || LANGS.en, isNew = !E.id;
-  return `<div style="--kid:var(--accent)">` + topBar(isNew ? "Nieuwe lijst" : "Lijst bewerken", "parent") + `<div class="stack-lg">
-    ${E.imported ? `<div class="card small"><b>${E.words.length} woordjes klaargezet vanuit de scanner.</b> Kijk ze even na en tik op Opslaan.${E.kidMiss ? ` Ik vond geen kind met de naam "${esc(E.kidMiss)}"; kies hieronder voor wie de lijst is.` : ""}</div>` : ""}
+  const E = S.edit, L = LANGS[E.lang] || LANGS.en, isNew = E.startedNew;
+  const dups = dupRows(E.words), showDup = dups.size > 0 && !dupKept(E, dups.size);
+  return `<div class="parent-screen edit-screen">` + visualTopBar(isNew ? "Nieuwe lijst" : "Lijst bewerken", "parent") + `<div class="stack-lg">
+    ${E.restored ? `<div class="card small"><b>Concept teruggezet.</b> Je wijzigingen van de vorige keer stonden nog op dit apparaat; ze worden vanzelf opgeslagen zodra de lijst compleet is.</div>` : ""}
+    ${E.imported ? `<div class="card small"><b>${E.words.length} woordjes klaargezet vanuit de scanner.</b> Kijk ze even na; de lijst wordt vanzelf opgeslagen.${showDup ? ` Er ${dups.size === 1 ? "staat 1 woordje" : `staan ${dups.size} woordjes`} dubbel in; zie hieronder.` : ""}${E.kidMiss ? ` Ik vond geen kind met de naam "${esc(E.kidMiss)}"; vink hieronder aan voor wie de lijst is.` : ""}</div>` : ""}
     <div class="field"><label class="label" for="ltitle">Naam van de lijst</label><input id="ltitle" value="${esc(E.title)}" placeholder="Bijv. ${esc(L.name)} H3 woordenlijst A" maxlength="80"></div>
     <div class="grid2">
-      <div class="field"><label class="label" for="llang">Vak</label><select id="llang">${Object.entries(LANGS).map(([c, x]) => `<option value="${c}" ${E.lang === c ? "selected" : ""}>${x.name}</option>`).join("")}</select></div>
-      <div class="field"><label class="label" for="lkid">Voor wie</label><select id="lkid">${S.kids.map(k => `<option value="${k.id}" ${E.kid === k.id ? "selected" : ""}>${esc(k.name)}</option>`).join("")}<option value="" ${!E.kid ? "selected" : ""}>Alle kinderen</option></select></div>
+      <div class="field"><label class="label" for="llang">Vak ${vakVlag(E.lang)}</label><select id="llang">${Object.entries(LANGS).map(([c, x]) => `<option value="${c}" ${E.lang === c ? "selected" : ""}>${esc(x.flag || "")} ${esc(x.name)}</option>`).join("")}</select></div>
+    </div>
+    <div class="field lkids" role="group" aria-labelledby="lkids-label">
+      <div class="lkids-heading">
+        <span class="label" id="lkids-label">Voor wie</span>
+        <div class="lkids-actions">
+          <button type="button" class="btn-sm btn-ghost" data-act="list-kids-all" ${S.busy || !S.kids.length ? "disabled" : ""}>Alles aanvinken</button>
+          <button type="button" class="btn-sm btn-ghost" data-act="list-kids-none" ${S.busy || !S.kids.length ? "disabled" : ""}>Alles uitvinken</button>
+        </div>
+      </div>
+      <div class="langchecks">${S.kids.map(k => `<label><input type="checkbox" id="lk-${k.id}" data-lkid="${k.id}" ${E.kids.includes(k.id) ? "checked" : ""}> ${esc(k.name)}</label>`).join("")}</div>
+      <p class="small muted">Vink één, een paar of alle kinderen aan. Je kunt ook alles tegelijk aan- of uitvinken.</p>
     </div>
     ${isNew && !E.imported ? `<div class="card stack">
       <h3>Woordjes scannen</h3>
@@ -158,20 +202,21 @@ function viewEdit() {
     <div class="card stack">
       <h3>Woordjes plakken</h3>
       <p class="small muted">Eén paar per regel, bijvoorbeeld <i>de hond = le chien</i>. Tabellen uit Word, Excel of de site van school plakken werkt ook.</p>
-      <textarea id="bulk" placeholder="de hond = le chien&#10;de kat = le chat"></textarea>
+      <textarea id="bulk" placeholder="de hond = le chien&#10;de kat = le chat">${esc(E.bulk || "")}</textarea>
       <div class="grid2"><button data-act="bulk-add">Toevoegen aan de lijst</button><button class="btn-ghost" data-act="bulk-swap">Toevoegen (talen omgedraaid)</button></div>
       <details><summary class="small">Woordjes uit een foto halen met ChatGPT, Gemini of Copilot</summary>
-        <div class="stack" style="margin-top:8px"><p class="small muted">Maak in de AI-app een foto van de bladzijde, plak deze opdracht erbij en plak het antwoord hierboven.</p>
+        <div class="stack mt-2"><p class="small muted">Maak in de AI-app een foto van de bladzijde, plak deze opdracht erbij en plak het antwoord hierboven.</p>
         <div class="prompt-box" id="aiprompt">${esc(AI_PROMPT)}</div><button class="btn-sm" data-act="copy" data-target="aiprompt">Kopieer opdracht</button></div></details>
     </div>
     <div class="card stack">
       <div class="row between"><h3>Woordjes (${E.words.length})</h3><button class="btn-sm" data-act="add-row">+ Rij</button></div>
-      <div style="overflow-x:auto"><table class="wtable"><thead><tr><th class="label" style="text-align:left">Nederlands</th><th class="label" style="text-align:left">${esc(L.name)}</th><th></th></tr></thead><tbody>
-      ${E.words.map((w, i) => `<tr><td><input id="wn-${i}" data-row="${i}" data-f="nl" value="${esc(w.nl)}" aria-label="Nederlands ${i + 1}"></td><td><input id="wv-${i}" data-row="${i}" data-f="vt" value="${esc(w.vt)}" aria-label="${esc(L.name)} ${i + 1}"></td><td><button class="btn-sm btn-ghost" data-act="del-row" data-i="${i}" aria-label="Verwijder rij">✕</button></td></tr>`).join("")}
+      ${showDup ? dupNoteHtml(dups.size) : ""}
+      <div class="wtable-wrap"><table class="wtable"><thead><tr><th class="label">Nederlands</th><th class="label">${esc(L.name)}</th><th></th></tr></thead><tbody>
+      ${E.words.map((w, i) => `<tr${showDup && dups.has(i) ? ` class="dup-row" title="Staat al eerder in de lijst"` : ""}><td><input id="wn-${i}" data-row="${i}" data-f="nl" value="${esc(w.nl)}" aria-label="Nederlands ${i + 1}"></td><td><input id="wv-${i}" data-row="${i}" data-f="vt" value="${esc(w.vt)}" aria-label="${esc(L.name)} ${i + 1}"></td><td><button class="btn-sm btn-ghost" data-act="del-row" data-i="${i}" aria-label="Verwijder rij">✕</button></td></tr>`).join("")}
       </tbody></table></div>
     </div>
-    <div class="grid2">${isNew ? `<button class="btn-ghost" data-act="parent">Annuleren</button>` : `<button class="btn-danger" data-act="del-list" ${S.busy ? "disabled" : ""}>${E.confirmDel ? "Echt verwijderen?" : "Lijst verwijderen"}</button>`}
-      <button class="btn-primary" data-act="save-list" ${S.busy ? "disabled" : ""}>${S.busy ? "Bezig…" : "Opslaan"}</button></div>
+    <div class="grid2 edit-actions" id="edit-actions">${editActionsInner(E)}</div>
+    <div class="edit-foot">${editStatusHtml(E)}</div>
   </div></div>`;
 }
 
@@ -190,14 +235,7 @@ function parsePairs(text) {
     return nl && vt ? { nl, vt } : null;
   }).filter(Boolean);
 }
-function collectEdit() {
-  const E = S.edit; if (!E) return;
-  const g = id => document.getElementById(id);
-  if (g("ltitle")) E.title = g("ltitle").value;
-  if (g("llang")) E.lang = g("llang").value;
-  if (g("lkid")) E.kid = g("lkid").value;
-  document.querySelectorAll("[data-row]").forEach(inp => { const w = E.words[+inp.dataset.row]; if (w) w[inp.dataset.f] = inp.value; });
-}
+function collectEdit() { collectInto(S.edit); }
 // Beheer → Kinderen: wat een ouder heeft veranderd maar nog niet opgeslagen, per kind.
 // Blijft staan als je intussen iets bij een ander kind aantikt of de punten aanpast.
 const kidDraft = {};
@@ -229,4 +267,52 @@ async function copyFrom(id) {
   const text = el.value ?? el.textContent;
   try { await navigator.clipboard.writeText(text); toast("Gekopieerd"); }
   catch { if (el.select) el.select(); else { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } toast("Geselecteerd: kopieer met lang drukken of Ctrl + C"); }
+}
+
+/* ---------- Bundel 3 (ChatGPT, 7 november): compact ouderoverzicht per kind en lijstfilter per kind ---------- */
+function parentKidLists(k, activeOnly = true) {
+  const langs = k.langs?.length ? k.langs : ["en"];
+  return listsFor(k.id, null, activeOnly).filter(l => langs.includes(l.lang));
+}
+function parentKidLastDay(p) {
+  return Object.entries(p.timeDays || {}).filter(([d, secs]) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !(Number(secs) > 0) || d > today()) return false;
+    const date = new Date(d + "T12:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === d;
+  }).map(([d]) => d).sort().at(-1) || null;
+}
+function parentKidSummaryHtml(k, p) {
+  const lists = parentKidLists(k), last = parentKidLastDay(p);
+  const formatted = last ? last.split("-").reverse().join("-") : null;
+  const dis = S.busy ? "disabled" : "";
+  return `<div class="parent-kid-summary stack">
+    <div class="parent-vakken">${(k.langs || []).map(c => `<span class="parent-vak">${vakVlag(c)}${esc(LANGS[c]?.name || c)}</span>`).join("") || `<span class="small">Nog geen vakken gekozen</span>`}</div>
+    <dl class="parent-kid-facts"><div><dt>Actieve lijsten</dt><dd>${lists.length}</dd></div><div><dt>Laatst geregistreerd geoefend</dt><dd>${last === today() ? "Vandaag" : formatted || "Nog geen oefentijd bekend"}</dd></div></dl>
+    ${!lists.length ? `<p class="small">Zet een woordenlijst klaar om te beginnen.</p>` : ""}
+    <div class="parent-kid-shortcuts"><button class="btn-primary" type="button" data-act="kid-quick-list" data-id="${esc(k.id)}" ${dis}>+ Woordenlijst</button><button class="btn-ghost" type="button" data-act="kid-open-lists" data-id="${esc(k.id)}" ${dis}>Lijsten bekijken</button></div>
+  </div>`;
+}
+function parentListMatches(l) {
+  const k = kidById(S.parentListKid);
+  return !k || parentKidLists(k, false).some(x => x.id === l.id);
+}
+function parentListFilterHtml() {
+  const k = kidById(S.parentListKid);
+  return k ? `<div class="card parent-list-filter"><p>Lijsten voor <b>${esc(k.name)}</b></p><button type="button" class="btn-ghost" data-act="kid-all-lists">Alle kinderen tonen</button></div>` : "";
+}
+function parentOverviewAction(el) {
+  const a = el.dataset.act;
+  if (!["kid-quick-list", "kid-open-lists", "kid-all-lists"].includes(a)) return false;
+  if (!isParent() || S.view !== "parent" || S.busy) return true;
+  const k = kidById(el.dataset.id);
+  if (a === "kid-all-lists") { S.parentListKid = null; render(); return true; }
+  if (!k) return true;
+  if (a === "kid-open-lists") { S.parentListKid = k.id; S.parentTab = "lists"; render(); scrollTo(0, 0); return true; }
+  // Gebruik de exacte kind-id, nooit zoeken op naam: ook twee kinderen met dezelfde naam werken.
+  const lang = (k.langs || []).find(c => LANGS[c]) || "en";
+  S.newLang = lang;   // gewone nieuwe lijst (makeEdit met een tweede argument = scanner-import)
+  const E = makeEdit(null);
+  E.kids = [k.id];
+  startEdit(E);
+  return true;
 }

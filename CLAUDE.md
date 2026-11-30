@@ -37,6 +37,8 @@ De app-code is verdeeld over gewone scripts (geen modules, geen build-stap) die 
 - `js/schermen.js` – welkom, inloggen, aansluiten, home, kind, vensters, `render()`, prijzen, foto, confetti
 - `js/oefenen.js` – nakijken (`check`), vragen, punten en bonussen (`BASE`, `award`), oefen- en eindscherm
 - `js/beheer.js` – Beheer (kinderen, codes, telefoons, oefentijd, lijsten, plakken)
+- `js/lijstopslag.js` (sinds v46) – automatisch opslaan in de lijsteditor
+- `js/meldingen.js` (sinds v56) – app installeren en meldingen op de telefoon (Web Push; Edge Function `supabase/functions/meldingen`, zie `docs/app-en-meldingen-v56.md` in de test-repository)
 - `js/acties.js` – alle klikken en formulieren
 - `app.js` – nieuwe versie herkennen (`checkVersion`) en de app starten; moet als laatste en moet `app.js` heten
 Regels: code die direct bij het laden draait mag alleen namen uit hetzelfde of een eerder bestand gebruiken (binnen functies maakt de volgorde niet uit). Geen namen gebruiken die de browser al heeft (zoals `open`, `close`, `name`, `top`, `status`). Een nieuw bestand ook in `index.html` en in `SHELL` in `sw.js` zetten, en alle `?v=` samen ophogen.
