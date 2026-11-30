@@ -94,7 +94,7 @@ function viewParent() {
         <details><summary class="small">Zelf een code kiezen</summary>
           <div class="stack mt-2">
             <p class="small muted">6 tot 10 letters of cijfers. Kies iets wat niet makkelijk te raden is, want met deze code kom je in jullie gezin. Telefoons die al meedoen blijven aangemeld.</p>
-            <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. TIJGER77" aria-label="Eigen gezinscode" autocapitalize="characters" class="upper"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
+            <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. ZEBRA42" aria-label="Eigen gezinscode" autocapitalize="characters" class="upper"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
           </div></details>
         <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt een nieuwe gezinscode maken?" : "Nieuwe gezinscode laten maken"}</button></div>
       <div class="card stack"><h3>Twee ouders</h3>
