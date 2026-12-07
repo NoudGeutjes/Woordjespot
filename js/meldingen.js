@@ -84,6 +84,30 @@ async function pushKey() {
   if (f.error || !f.data?.publicKey) throw new Error("Meldingen zijn nog niet klaargezet op de server.");
   return f.data.publicKey;
 }
+// Aanmelden bij de meldingendienst van de browser (Chrome: Google, Edge: Microsoft, Firefox: Mozilla, Safari: Apple).
+// Hangt er nog een oud abonnement met een andere sleutel, dan dat eerst opruimen en één keer opnieuw proberen.
+async function pushSubscribe(reg) {
+  const opts = { userVisibleOnly: true, applicationServerKey: b64ToBytes(await pushKey()) };
+  try { return await reg.pushManager.subscribe(opts); }
+  catch (e) {
+    if (e?.name !== "InvalidStateError") throw e;
+    const old = await reg.pushManager.getSubscription();
+    if (old) await old.unsubscribe().catch(() => {});
+    return await reg.pushManager.subscribe(opts);
+  }
+}
+// Foutmeldingen van de browser (Engels en technisch) vertalen naar iets waar een ouder of kind wat mee kan
+function pushErrMsg(e) {
+  const m = String(e?.message || e || "");
+  if (e?.name === "AbortError" || /push service/i.test(m)) {
+    if (navigator.brave) return "Brave blokkeert meldingen. Zet in Brave bij Instellingen → Privacy en beveiliging \"Google-services gebruiken voor pushberichten\" aan, herstart Brave en probeer het opnieuw. Of gebruik Chrome of Edge.";
+    if (/Edg\//.test(UA)) return "Edge kon zich niet aanmelden bij de meldingendienst van Windows. Kijk in Windows bij Instellingen → Systeem → Meldingen of meldingen aan staan (ook voor Microsoft Edge), zet een VPN of adblocker even uit en probeer het opnieuw. Lukt het niet, probeer het dan in Chrome of op een telefoon.";
+    return "Je browser kon zich niet aanmelden bij zijn meldingendienst. Dat komt meestal door een adblocker, VPN, firewall of schoolnetwerk dat dit blokkeert, of door een browser zonder meldingendienst (zoals Brave of Opera). Probeer het op een ander netwerk of in Chrome of Edge.";
+  }
+  if (e?.name === "NotAllowedError") return "Meldingen zijn geblokkeerd voor Woordjespot. Zet ze aan via het slotje naast het adres (of in de instellingen van je telefoon).";
+  if (e?.name === "InvalidAccessError") return "De meldingensleutel van de server klopt niet. Neem contact op met Woordjespot.";
+  return errMsg(e);
+}
 async function pushStore(sub, prefs) {
   const j = sub.toJSON ? sub.toJSON() : {};
   const p256dh = j.keys?.p256dh || bytesToB64(sub.getKey("p256dh")), auth = j.keys?.auth || bytesToB64(sub.getKey("auth"));
@@ -111,7 +135,7 @@ async function pushApply() {
     const reg = await swReg();
     let sub = await reg.pushManager.getSubscription();
     if (pushOn(want)) {
-      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(await pushKey()) });
+      if (!sub) sub = await pushSubscribe(reg);
       PUSH.prefs = await pushStore(sub, want); PUSH.endpoint = sub.endpoint;
       lsSet(PUSH_LS, PUSH.prefs);
       PUSH.msg = "Opgeslagen.";
@@ -120,7 +144,7 @@ async function pushApply() {
       PUSH.prefs = null; PUSH.endpoint = null; lsSet(PUSH_LS, null);
       PUSH.msg = "Meldingen staan uit op dit toestel.";
     }
-  } catch (e) { PUSH.msg = errMsg(e); }
+  } catch (e) { PUSH.msg = pushErrMsg(e); }
   PUSH.busy = false; refreshAppCards();
 }
 async function pushTest() {
