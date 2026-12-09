@@ -19,6 +19,18 @@ function slashCombos(p) {
   }
   return last ? out.map(o => o + p.slice(last)) : [];
 }
+// v62: een regel met schuine strepen aan beide kanten en evenveel keuzes wordt losse vragen,
+// bijv. "Hoe ziet hij / zij eruit?" = "Il / Elle est comment ?" geeft "Hoe ziet hij eruit?" = "Il est comment ?"
+// en "Hoe ziet zij eruit?" = "Elle est comment ?". De eerste keuze links hoort bij de eerste keuze rechts.
+// Met ; (meerdere betekenissen), een ongelijk aantal of strepen aan maar één kant blijft het één vraag.
+function splitWord(w) {
+  const nl = String(w.nl || ""), vt = String(w.vt || "");
+  if (nl.includes(";") || vt.includes(";")) return [w];
+  const a = slashCombos(nl), b = slashCombos(vt);
+  if (a.length < 2 || a.length !== b.length || a.length > 12) return [w];
+  return a.map((x, i) => ({ nl: x.trim(), vt: b[i].trim() }));
+}
+const expandWords = ws => (ws || []).filter(w => w.nl && w.vt).flatMap(splitWord);
 function variants(answer) {
   const base = String(answer || ""), out = new Set();
   const parts = base.split(/\s*[\/;]\s*|\s*,\s*(?=\S)/).filter(Boolean);
@@ -36,7 +48,7 @@ function check(typed, answer) {
 }
 function buildQueue(kid) {
   const p = prog(kid), lang = S.sel.lang, words = [];
-  for (const id of S.sel.lists) for (const w of (S.lists[id]?.words || [])) if (w.nl && w.vt) words.push(w);
+  for (const id of S.sel.lists) for (const w of expandWords(S.lists[id]?.words)) words.push(w);
   const uniq = [...new Map(words.map(w => [norm(w.vt) + "|" + norm(w.nl), w])).values()];
   const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: st.m ? 1 : 3 + (st.w || 0) * 2 + Math.min(4, st.fl || 0) }; });
   const n = Math.min(10, pool.length), out = [];
