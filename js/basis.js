@@ -240,8 +240,8 @@ async function route() {
     await loadAll();
     if (isParent() && lsGet("wp-import")) { const imp = takeImport(); if (imp) { routeImport(imp); return; } }   // v61: naar de lijst waar de scanner voor geopend is, of laten kiezen
     const open = lsGet("wp-open");
-    if (myKid() && kidById(myKid())) { S.kidId = myKid(); S.sel.lists = null; S.sel.lang = null; S.view = "kid"; }
-    else if (isDevice() && kidById(open) && isOpen(open)) { S.kidId = open; S.view = "kid"; }   // nog open van de vorige keer
+    if (myKid() && kidById(myKid())) { S.kidId = myKid(); restoreSel(S.kidId); S.view = "kid"; }
+    else if (isDevice() && kidById(open) && isOpen(open)) { S.kidId = open; restoreSel(open); S.view = "kid"; }   // nog open van de vorige keer
     else S.view = "home";
     const first = isParent() ? "parent" : "kid";
     if (!lsGet(TOUR_SEEN(first))) S.tour = { track: first, i: 0, auto: true };
@@ -329,7 +329,7 @@ function codeLost(kid) {
   toast("Opslaan lukte niet. Je punten worden later nog een keer verstuurd.");
 }
 function openKid(id) {
-  S.kidId = id; lsSet("wp-kid", id); S.sel.lists = null; S.sel.lang = null; S.view = "kid";
+  S.kidId = id; lsSet("wp-kid", id); restoreSel(id); S.view = "kid";
   if (isDevice()) lsSet("wp-open", id);
   render(); scrollTo(0, 0); flushPending();
 }

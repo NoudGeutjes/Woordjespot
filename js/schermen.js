@@ -141,6 +141,27 @@ const practiceMemory = new Map();
 function practiceMemoryKey() {
   return S.family?.id && S.kidId ? "wp-last-practice-" + JSON.stringify([S.session?.user?.id || "device", S.family.id, S.kidId]) : null;
 }
+// v62: keuze op het kindscherm (vak, lijsten per vak, vorm, richting) per kind bewaren op dit toestel
+function selKey(kid) { return S.family?.id && kid ? "wp-sel:" + S.family.id + ":" + kid : null; }
+function saveSel() {
+  const key = selKey(S.kidId); if (!key || !S.sel.lang || !Array.isArray(S.sel.lists)) return;
+  const s = lsGet(key) || {};
+  s.lang = S.sel.lang; s.mode = S.sel.mode; s.dir = S.sel.dir;
+  s.lists = { ...(s.lists || {}), [S.sel.lang]: S.sel.lists.slice() };
+  lsSet(key, s);
+}
+function restoreSel(kid) {
+  const s = lsGet(selKey(kid)) || {};
+  S.sel.lang = s.lang || null; S.sel.lists = null;
+  if (["flash", "mc", "type"].includes(s.mode)) S.sel.mode = s.mode;
+  if (["nl2vt", "vt2nl", "mix"].includes(s.dir)) S.sel.dir = s.dir;
+}
+function savedLists(lang, accessible) {
+  const ids = (lsGet(selKey(S.kidId))?.lists || {})[lang];
+  if (!Array.isArray(ids)) return null;
+  const ok = ids.filter(id => accessible.has(id));
+  return ok.length ? ok : null;
+}
 function practiceOptions(kid, lang) {
   const k = kidById(kid);
   return k && (k.langs?.length ? k.langs : ["en"]).includes(lang) ? listsFor(kid, lang, true) : [];
@@ -172,6 +193,7 @@ function startAndRememberPractice() {
   if (S.view === "practice" && S.practice !== previous) {
     const key = practiceMemoryKey(), choice = { lang: S.sel.lang, lists: ids.slice(), mode: S.practice.mode, dir: S.sel.dir };
     if (key) { practiceMemory.set(key, choice); lsSet(key, choice); }
+    saveSel();
   }
 }
 function focusPracticeChoices() {
@@ -199,7 +221,7 @@ function viewKid() {
   const L = LANGS[S.sel.lang] || LANGS.en;
   const lists = listsFor(k.id, S.sel.lang, true);
   const accessible = new Set(lists.map(l => l.id));
-  if (!S.sel.lists) S.sel.lists = lists.length ? [lists[0].id] : [];
+  if (!S.sel.lists) S.sel.lists = savedLists(S.sel.lang, accessible) || (lists.length ? [lists[0].id] : []);
   else S.sel.lists = S.sel.lists.filter(id => accessible.has(id));
   const wordCount = selectedWordCount(S.sel.lists), last = lastPracticeChoice();
   const quick = last && !last.changed && last.count ? repeatPracticeButton(last) : "";

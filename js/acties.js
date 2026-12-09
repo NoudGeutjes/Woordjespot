@@ -28,10 +28,10 @@ $app.addEventListener("click", async e => {
       if (myKid() && id !== myKid()) break;
       openKid(id); break;
     case "pick-photo": if (!S.photoBusy) document.getElementById("photo-in").click(); break;
-    case "set-lang": S.sel.lang = el.dataset.v; S.sel.lists = null; render(); break;
-    case "toggle-list": S.sel.lists = el.checked ? [...new Set([...S.sel.lists, id])] : S.sel.lists.filter(x => x !== id); render(); break;
-    case "set-mode": S.sel.mode = el.dataset.v; render(); break;
-    case "set-dir": S.sel.dir = el.dataset.v; render(); break;
+    case "set-lang": S.sel.lang = el.dataset.v; S.sel.lists = null; render(); saveSel(); break;
+    case "toggle-list": S.sel.lists = el.checked ? [...new Set([...S.sel.lists, id])] : S.sel.lists.filter(x => x !== id); saveSel(); render(); break;
+    case "set-mode": S.sel.mode = el.dataset.v; saveSel(); render(); break;
+    case "set-dir": S.sel.dir = el.dataset.v; saveSel(); render(); break;
     case "repeat-practice":
     case "start": {
       if (a === "repeat-practice") {
