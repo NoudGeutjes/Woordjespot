@@ -35,9 +35,9 @@ const ssSet = (k, v) => { try { v === null ? sessionStorage.removeItem(k) : sess
 const errMsg = e => { const m = String(e?.message || e || ""); return m.length && m.length < 140 ? m : "Er ging iets mis. Probeer het opnieuw."; };
 
 const LANGS = {
-  fr: { flag: "🇫🇷", name: "Frans",  code: "FR", keys: ["é","è","ê","à","â","ç","ô","û","ù","î","ï","ë","œ"], good: ["Très bien !","Parfait !","Bravo !","Super !"] },
-  de: { flag: "🇩🇪", name: "Duits",  code: "DE", keys: ["ä","ö","ü","ß","Ä","Ö","Ü"], good: ["Sehr gut!","Super!","Toll!","Klasse!"] },
-  en: { flag: "🇬🇧", name: "Engels", code: "EN", keys: [], good: ["Great!","Well done!","Awesome!","Nice!"] },
+  fr: { flag: "🇫🇷", name: "Frans",  code: "FR", keys: ["é","è","ê","à","â","ç","ô","û","ù","î","ï","ë","œ","'"], good: ["Très bien !","Parfait !","Bravo !","Super !"] },
+  de: { flag: "🇩🇪", name: "Duits",  code: "DE", keys: ["ä","ö","ü","ß","Ä","Ö","Ü","'"], good: ["Sehr gut!","Super!","Toll!","Klasse!"] },
+  en: { flag: "🇬🇧", name: "Engels", code: "EN", keys: ["'"], good: ["Great!","Well done!","Awesome!","Nice!"] },
   es: { flag: "🇪🇸", name: "Spaans", code: "ES", keys: ["á","é","í","ó","ú","ñ","ü","¿","¡"], good: ["¡Muy bien!","¡Genial!","¡Perfecto!"] },
   la: { flag: "🏛️", name: "Latijn", code: "LA", keys: ["ā","ē","ī","ō","ū"], good: ["Optime!","Bene!","Euge!"] },
   gr: { flag: "🏛️", name: "Grieks", code: "GR", keys: [], good: ["Εὖ γε!","Καλῶς!"] }
