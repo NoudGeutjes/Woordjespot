@@ -8,10 +8,22 @@ const wkey = (w, lang) => (lang || "") + ":" + String(w.vt || "").trim().toLower
 const ARTICLES = /^(le|la|les|un|une|des|du|der|die|das|den|dem|ein|eine|einen|the|a|an|to|el|los|las|una|de|het|een)\s+|^l'/i;
 function norm(s) { return String(s || "").toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, " ").replace(/[.!?;:]+$/g, "").trim(); }
 function noAccents(s) { return norm(s).replace(/ß/g, "ss").normalize("NFD").replace(/[̀-ͯ]/g, ""); }
+// Een schuine streep binnen een zin geeft keuzes: "in het groen/blauw/zwart zetten" wordt
+// "in het groen zetten", "in het blauw zetten" en "in het zwart zetten" (hooguit 64 combinaties).
+function slashCombos(p) {
+  let out = [""], last = 0;
+  const re = /[^\s\/;,]+(?:\s*\/\s*[^\s\/;,]+)+/g; let m;
+  while ((m = re.exec(p))) {
+    const opts = m[0].split(/\s*\/\s*/), pre = p.slice(last, m.index);
+    out = out.flatMap(o => opts.map(x => o + pre + x)).slice(0, 64); last = m.index + m[0].length;
+  }
+  return last ? out.map(o => o + p.slice(last)) : [];
+}
 function variants(answer) {
   const base = String(answer || ""), out = new Set();
   const parts = base.split(/\s*[\/;]\s*|\s*,\s*(?=\S)/).filter(Boolean);
-  for (const p of parts.concat([base])) { out.add(norm(p)); out.add(norm(p.replace(/\([^)]*\)/g, ""))); out.add(norm(p.replace(/[()]/g, ""))); }
+  const combos = base.split(/\s*;\s*/).flatMap(slashCombos);
+  for (const p of parts.concat(combos, [base])) { out.add(norm(p)); out.add(norm(p.replace(/\([^)]*\)/g, ""))); out.add(norm(p.replace(/[()]/g, ""))); }
   return [...out].filter(Boolean);
 }
 function check(typed, answer) {
