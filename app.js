@@ -53,6 +53,12 @@ sb.auth.onAuthStateChange((event, session) => {
 
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 
+// v61: de app stond al open (bijv. Android opent de link van de scanner in de geïnstalleerde app): alleen het #-deel verandert
+addEventListener("hashchange", () => {
+  if (!/^#import=/.test(location.hash)) return;
+  readHash();
+  if (S.member && isParent() && S.view !== "practice") { const imp = takeImport(); if (imp) routeImport(imp); }
+});
 readHash();
 render();
 route();

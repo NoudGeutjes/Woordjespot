@@ -6,7 +6,7 @@
 
 /* Visuele navigatie; bestaande acties en autorisatie blijven intact. */
 function visualTopBar(title, back) {
-  const parentView = ["parent", "edit"].includes(S.view);
+  const parentView = ["parent", "edit", "import"].includes(S.view);
   const help = ["home", "kid", "parent", "edit"].includes(S.view) ? '<button class="btn-ghost btn-sm help-btn" data-act="help" aria-label="Uitleg: hoe werkt Woordjespot?">?</button>' : '';
   return `<header class="top visual-top">${back ? `<button class="btn-ghost btn-sm" data-act="${back}">← Terug</button>` : ''}<div class="brand">${brandMark(false, "div")}</div><div class="top-actions">${help}${isParent() && (S.view === "home" || parentView) ? '<button class="beheer-link" data-act="open-parent">Beheer</button>' : ''}</div></header>${title && title !== "Beheer" ? `<h1 class="page-title">${esc(title)}</h1>` : ''}`;
 }
@@ -274,7 +274,7 @@ function render() {
         ${S.session?.user?.is_anonymous ? "" : `<button class="btn-ghost" data-act="logout">Uitloggen</button>`}</div>`
     : v === "welcome" ? viewWelcome() : v === "join" ? viewJoin() : v === "auth" ? viewAuth() : v === "setup" ? viewSetup()
     : v === "kid" ? viewKid() : v === "practice" ? viewPractice() : v === "done" ? viewDone()
-    : v === "parent" ? viewParent() : v === "edit" ? viewEdit() : viewHome();
+    : v === "parent" ? viewParent() : v === "edit" ? viewEdit() : v === "import" ? viewImport() : viewHome();
   $app.dataset.screen = v;
   $app.innerHTML = html + modalHtml();
   if (S.modal?.type === "pin") document.getElementById("pin")?.focus();

@@ -178,6 +178,7 @@ function viewEdit() {
   const dups = dupRows(E.words), showDup = dups.size > 0 && !dupKept(E, dups.size);
   return `<div class="parent-screen edit-screen">` + visualTopBar(isNew ? "Nieuwe lijst" : "Lijst bewerken", "parent") + `<div class="stack-lg">
     ${E.restored ? `<div class="card small"><b>Concept teruggezet.</b> Je wijzigingen van de vorige keer stonden nog op dit apparaat; ze worden vanzelf opgeslagen zodra de lijst compleet is.</div>` : ""}
+    ${E.added ? `<div class="card small scan-added" role="status"><b>✓ ${E.added} woordjes uit de scanner toegevoegd.</b> Ze staan onderaan de lijst. Kijk ze even na; de lijst wordt vanzelf opgeslagen.${showDup ? ` Er ${dups.size === 1 ? "staat 1 woordje" : `staan ${dups.size} woordjes`} dubbel in; zie hieronder.` : ""}</div>` : ""}
     ${E.imported ? `<div class="card small"><b>${E.words.length} woordjes klaargezet vanuit de scanner.</b> Kijk ze even na; de lijst wordt vanzelf opgeslagen.${showDup ? ` Er ${dups.size === 1 ? "staat 1 woordje" : `staan ${dups.size} woordjes`} dubbel in; zie hieronder.` : ""}${E.kidMiss ? ` Ik vond geen kind met de naam "${esc(E.kidMiss)}"; vink hieronder aan voor wie de lijst is.` : ""}</div>` : ""}
     <div class="field"><label class="label" for="ltitle">Naam van de lijst</label><input id="ltitle" value="${esc(E.title)}" placeholder="Bijv. ${esc(L.name)} H3 woordenlijst A" maxlength="80"></div>
     <div class="grid2">
@@ -194,11 +195,7 @@ function viewEdit() {
       <div class="langchecks">${S.kids.map(k => `<label><input type="checkbox" id="lk-${k.id}" data-lkid="${k.id}" ${E.kids.includes(k.id) ? "checked" : ""}> ${esc(k.name)}</label>`).join("")}</div>
       <p class="small muted">Vink één, een paar of alle kinderen aan. Je kunt ook alles tegelijk aan- of uitvinken.</p>
     </div>
-    ${isNew && !E.imported ? `<div class="card stack">
-      <h3>Woordjes scannen</h3>
-      <p class="small muted">Maak een foto van de woordenlijst. De scanner haalt de woordjes eruit en zet ze hier klaar. Je hebt een (gratis) Claude-account nodig; log daar in als dat gevraagd wordt.</p>
-      <a class="btn btn-primary scanbtn" href="${SCANNER_URL}" target="_blank" rel="noopener">📷 Open de woordjes-scanner</a>
-    </div>` : ""}
+    ${scanCardHtml(E)}
     <div class="card stack">
       <h3>Woordjes plakken</h3>
       <p class="small muted">Eén paar per regel, bijvoorbeeld <i>de hond = le chien</i>. Tabellen uit Word, Excel of de site van school plakken werkt ook.</p>
@@ -316,3 +313,93 @@ function parentOverviewAction(el) {
   startEdit(E);
   return true;
 }
+
+/* ---------- v61: woordjes uit de scanner (Claude-artifact) ----------
+ * De scanner is alleen de camera: foto → woordjes → link terug naar Woordjespot (#import=…). Woordjespot weet zelf
+ * voor welke lijst de scanner geopend is (localStorage "wp-scan-to", per ouderaccount + gezin, 3 uur geldig).
+ * Komen de woordjes binnen, dan gaan ze onder de woordjes van die lijst. Is er geen lijst bekend (scanner los geopend,
+ * of de link opent in een andere browser dan de app, zoals Safari naast de app op het beginscherm van een iPhone),
+ * dan vraagt het scherm "Woordjes uit de scanner" waar ze heen moeten: een nieuwe lijst of een bestaande. */
+const SCAN_TO = "wp-scan-to", SCAN_TTL = 3 * 3600e3;
+function scanCardHtml(E) {
+  const has = E.words.some(w => (w.nl || "").trim() && (w.vt || "").trim());
+  return `<div class="card stack scan-card">
+      <h3>${has ? "Nog een bladzijde scannen" : "Woordjes uit een foto"}</h3>
+      <p class="small muted">De scanner opent in Claude. Maak daar een foto van de bladzijde en tik op <b>Zet in Woordjespot</b>: de woordjes komen dan vanzelf in deze lijst${has ? ", onder de woordjes die er al staan" : ""}. Je hebt een (gratis) Claude-account nodig.</p>
+      <a class="btn btn-primary scanbtn" href="${SCANNER_URL}" target="_blank" rel="noopener" data-act="open-scanner">📷 Open de scanner</a>
+    </div>`;
+}
+function scanTarget() {
+  const t = lsGet(SCAN_TO);
+  return t && t.owner && t.owner === asOwner() && Date.now() - (t.at || 0) < SCAN_TTL ? t : null;
+}
+// Bij "Open de scanner": de lijst zoals hij nu in beeld staat als concept bewaren en onthouden waar de woordjes heen moeten.
+function markScanTarget(E) {
+  if (!E || E.dead || !E.owner) return;
+  collectInto(E); writeDraft(E);
+  lsSet(SCAN_TO, { owner: E.owner, key: E.key, at: Date.now() });
+}
+const scanListKnown = key => !!(S.lists[key] || draftFor(key) || AS.jobs[key] || (AS.cur && AS.cur.key === key && !AS.cur.dead));
+function routeImport(imp) {
+  const t = scanTarget();
+  if (t && scanListKnown(t.key)) { importInto(t.key, imp); return; }
+  S.imp = imp; S.view = "import"; render(); scrollTo(0, 0);
+}
+// Woordjes onder de bestaande woordjes van een lijst zetten (lege rijen weg) en meteen opslaan.
+function importInto(key, imp) {
+  const cur = AS.cur && AS.cur.key === key && !AS.cur.dead && S.view === "edit" ? AS.cur : null;
+  const E = cur || makeEdit(key);
+  if (cur) collectInto(E);
+  E.words = E.words.filter(w => String(w.nl || "").trim() || String(w.vt || "").trim()).concat(clone(imp.words));
+  if (!String(E.title || "").trim() && imp.title) E.title = imp.title;
+  E.added = imp.words.length; E.restored = false; E.imported = false; E.kidMiss = null;
+  lsSet(SCAN_TO, { owner: E.owner, key: E.key, at: Date.now() });     // nog een bladzijde scannen kan meteen
+  lsSet("wp-scan-hit", { key: E.key, at: Date.now() });               // andere tabbladen met deze lijst open: zie hieronder
+  if (cur) { editChanged(E); render(); scrollTo(0, 0); }
+  else { E.seq++; startEdit(E); }
+}
+function viewImport() {
+  const imp = S.imp;
+  if (!imp) return viewHome();
+  const L = LANGS[imp.lang] || LANGS.en, n = imp.words.length;
+  const drafts = myDrafts().filter(d => !d.created && !S.lists[d.id]).map(d => ({ id: d.id, title: d.title || "Nieuwe lijst (concept)", lang: d.lang, words: (d.words || []).filter(w => w.nl || w.vt), draft: true }));
+  const lists = drafts.concat(Object.values(S.lists).filter(l => l.active !== false)
+    .sort((a, b) => (a.lang === imp.lang ? 0 : 1) - (b.lang === imp.lang ? 0 : 1) || String(b.created_at).localeCompare(String(a.created_at)))).slice(0, 8);
+  return `<div class="parent-screen import-screen">` + visualTopBar("Woordjes uit de scanner", "imp-drop") + `<div class="stack-lg">
+    <div class="card stack">
+      <h3>${n} ${n === 1 ? "woordje" : "woordjes"} klaar</h3>
+      <p class="small muted">${vakVlag(imp.lang)}${esc(L.name)}${imp.title ? ` · ${esc(imp.title)}` : ""}</p>
+      <ul class="imp-preview small">${imp.words.slice(0, 4).map(w => `<li>${esc(w.nl)} = ${esc(w.vt)}</li>`).join("")}${n > 4 ? `<li class="muted">en nog ${n - 4}</li>` : ""}</ul>
+    </div>
+    <div class="card stack">
+      <h3>Waar moeten ze heen?</h3>
+      <button class="btn-primary btn-block" data-act="imp-new">+ Nieuwe lijst${imp.title ? `: ${esc(imp.title)}` : ""}</button>
+      ${lists.length ? `<p class="small muted">Of zet ze erbij in een lijst die er al is (bijvoorbeeld een tweede bladzijde van hetzelfde hoofdstuk):</p>
+      <div class="imp-lists">${lists.map(l => `<button class="btn-block btn-ghost imp-to" data-act="imp-to" data-id="${esc(l.id)}"><span>${vakVlag(l.lang)}<b>${esc(l.title)}</b></span><span class="small muted">${(l.words || []).length} woorden${l.draft ? " · concept" : ` · ${listKidsLabel(l)}`}</span></button>`).join("")}</div>` : ""}
+    </div>
+    <button class="btn-ghost btn-block" data-act="imp-drop">Weggooien</button>
+  </div></div>`;
+}
+function importAction(el) {
+  const a = el.dataset.act;
+  if (a === "open-scanner") { if (S.view === "edit" && S.edit) markScanTarget(S.edit); return true; }   // link opent zelf de scanner
+  if (!["imp-new", "imp-to", "imp-drop"].includes(a)) return false;
+  const imp = S.imp; S.imp = null;
+  if (a === "imp-drop" || !imp || !isParent()) { S.view = "parent"; S.parentTab = "lists"; render(); scrollTo(0, 0); return true; }
+  if (a === "imp-to" && scanListKnown(el.dataset.id)) { importInto(el.dataset.id, imp); return true; }
+  openEdit(null, imp);
+  if (S.edit) lsSet(SCAN_TO, { owner: S.edit.owner, key: S.edit.key, at: Date.now() });
+  return true;
+}
+// Zelfde lijst open in een ander tabblad dan waar de woordjes binnenkwamen: dit tabblad heeft een oude versie in beeld.
+// Niet opslaan (het concept op dit apparaat is gedeeld en bevat de nieuwe woordjes al) en terug naar de lijsten.
+addEventListener("storage", e => {
+  if (e.key !== "wp-scan-hit" || !e.newValue) return;
+  let h; try { h = JSON.parse(e.newValue); } catch { return; }
+  const E = AS.cur;
+  if (!E || S.view !== "edit" || E.key !== h?.key) return;
+  clearTimeout(E.timer); E.dead = true; AS.cur = null; S.edit = null; delete AS.jobs[E.key];
+  S.view = "parent"; S.parentTab = "lists"; render();
+  toast("De woordjes uit de scanner zijn in een ander tabblad aan deze lijst toegevoegd.");
+  setTimeout(() => refresh().then(() => { if (S.view === "parent") render(); }), 2500);
+});

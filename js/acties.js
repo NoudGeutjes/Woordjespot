@@ -15,6 +15,7 @@ $app.addEventListener("click", async e => {
   if (a !== "remove-device") S.confirmDev = null;
   if (S.view === "parent" && S.parentTab === "kids") for (const x of S.kids) readKidForm(x);  // ingevulde velden bewaren
   if (parentOverviewAction(el)) return;   // bundel 3: + Woordenlijst, Lijsten bekijken, Alle kinderen tonen
+  if (importAction(el)) return;           // v61: scanner openen en woordjes uit de scanner plaatsen
   switch (a) {
     case "retry": S.view = "loading"; render(); route(); break;
     case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;

@@ -4,9 +4,10 @@
 "use strict";
 
 
-const SCANNER_URL = "https://claude.ai/artifact/CMgkLGBYbyxb4yW3oWxBXK";
 // Testomgeving: dezelfde code op test.woordjespot.nl gebruikt de testdatabase (Supabase-project woordjespot-test).
 const TEST_SITE = location.hostname.startsWith("test.");
+// Woordjes-scanner (Claude-artifact). Op test een eigen scanner die terugstuurt naar test.woordjespot.nl (sinds v61).
+const SCANNER_URL = TEST_SITE ? "https://claude.ai/artifact/D5nsk8grhCBgcS14brzU3i" : "https://claude.ai/artifact/CMgkLGBYbyxb4yW3oWxBXK";
 const SUPABASE_URL = TEST_SITE ? "https://frjemnjsljntitcvyxaj.supabase.co" : "https://thkcqtphzuetcysvpzyx.supabase.co";
 const SUPABASE_KEY = TEST_SITE ? "sb_publishable_srEtIcWD_D_WHuMx-DxBEg_Zyfav67w" : "sb_publishable_lE1CHBmg4G9TL5TC46y-PA_A12Udm6l";
 if (TEST_SITE) {  // duidelijk laten zien dat dit de testversie is, en niet in Google
@@ -110,6 +111,12 @@ function b64urlDecode(s) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new TextDecoder().decode(bytes);
 }
+// Woordjes uit de scanner die nog niet in een lijst staan; na 6 uur vervallen ze.
+function takeImport() {
+  const imp = lsGet("wp-import"); if (!imp) return null;
+  try { localStorage.removeItem("wp-import"); sessionStorage.removeItem("wp-import"); } catch {}
+  return Date.now() - (imp.at || 0) < 6 * 3600e3 && imp.words?.length ? imp : null;
+}
 function readHash() {
   const h = location.hash || "";
   let m = h.match(/^#import=([A-Za-z0-9_-]+)/);
@@ -117,7 +124,8 @@ function readHash() {
     try {
       const d = JSON.parse(b64urlDecode(m[1]));
       const words = (d.w || []).filter(p => Array.isArray(p) && p[0] && p[1]).map(p => ({ nl: String(p[0]).trim(), vt: String(p[1]).trim() }));
-      if (words.length) ssSet("wp-import", { title: String(d.t || "").slice(0, 80), lang: LANGS[d.l] ? d.l : "en", kidName: String(d.k || "").trim().slice(0, 30), words });
+      // v61: in localStorage (niet sessionStorage), zodat de woordjes ook na inloggen of in een nieuw tabblad nog klaarstaan
+      if (words.length) lsSet("wp-import", { title: String(d.t || "").slice(0, 80), lang: LANGS[d.l] ? d.l : "en", kidName: String(d.k || "").trim().slice(0, 30), words, at: Date.now() });
     } catch {}
     history.replaceState(null, "", location.pathname + location.search);
   }
@@ -230,8 +238,7 @@ async function route() {
     }
     helloDevice();
     await loadAll();
-    const imp = ssGet("wp-import");
-    if (imp && isParent()) { ssSet("wp-import", null); openEdit(null, imp); return; }
+    if (isParent() && lsGet("wp-import")) { const imp = takeImport(); if (imp) { routeImport(imp); return; } }   // v61: naar de lijst waar de scanner voor geopend is, of laten kiezen
     const open = lsGet("wp-open");
     if (myKid() && kidById(myKid())) { S.kidId = myKid(); S.sel.lists = null; S.sel.lang = null; S.view = "kid"; }
     else if (isDevice() && kidById(open) && isOpen(open)) { S.kidId = open; S.view = "kid"; }   // nog open van de vorige keer

@@ -1,8 +1,8 @@
 /* Woordjespot service worker: app werkt als 'echte' app op het beginscherm.
    Altijd eerst het netwerk (zodat updates direct binnenkomen), cache alleen als reserve.
    Sinds v56 ook meldingen (Web Push): tonen en bij een tik de app openen. */
-const CACHE = "woordjespot-v60";
-const SHELL = ["./", "index.html", "app.css?v=60", "js/basis.js?v=60", "js/uitleg.js?v=60", "js/schermen.js?v=60", "js/oefenen.js?v=60", "js/beheer.js?v=60", "js/lijstopslag.js?v=60", "js/meldingen.js?v=60", "js/acties.js?v=60", "app.js?v=60", "vendor/supabase.js", "manifest.webmanifest", "icons/icon-192.png", "icons/logo.png", "icons/logo-klein.png", "icons/taalpatroon.svg"];
+const CACHE = "woordjespot-v61";
+const SHELL = ["./", "index.html", "app.css?v=61", "js/basis.js?v=61", "js/uitleg.js?v=61", "js/schermen.js?v=61", "js/oefenen.js?v=61", "js/beheer.js?v=61", "js/lijstopslag.js?v=61", "js/meldingen.js?v=61", "js/acties.js?v=61", "app.js?v=61", "vendor/supabase.js", "manifest.webmanifest", "icons/icon-192.png", "icons/logo.png", "icons/logo-klein.png", "icons/taalpatroon.svg"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", e => {
