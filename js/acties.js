@@ -19,8 +19,8 @@ $app.addEventListener("click", async e => {
   switch (a) {
     case "retry": S.view = "loading"; render(); route(); break;
     case "welcome": S.view = "welcome"; S.authMsg = null; render(); break;
-    case "go-join": S.view = "join"; render(); document.getElementById("jcode")?.focus(); break;
-    case "go-auth": S.view = "auth"; S.authMode = "login"; S.authMsg = null; render(); break;
+    case "go-join": S.view = "join"; S.pairMsg = null; render(); break;
+    case "go-auth": S.view = "auth"; S.authMode = "code"; S.authMsg = null; render(); break;
     case "auth-mode": S.authMode = el.dataset.v; S.authMsg = null; render(); break;
     case "home": if (S.view === "kid") lockKid(S.kidId); S.view = "home"; S.practice = null; render(); refresh(); break;
     case "kid": S.view = "kid"; render(); refresh(); break;
@@ -246,18 +246,11 @@ $app.addEventListener("submit", async e => {
       S.modal.busy = false; S.modal.err = String(err?.message || "") === "PIN" ? "Die code klopt niet. Na 5 foute pogingen moet je 15 minuten wachten." : errMsg(err); render();
     }
   }
-  if (f === "join") {
-    const code = g("jcode").value.trim().toUpperCase(); S.joinCode = code;
-    if (code.length < 4) { toast("Vul de code in"); return; }
-    await busy(async () => {
-      let { data } = await sb.auth.getSession();
-      if (!data.session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; data = { session: r.data.session }; }
-      S.session = data.session;
-      const r = await sb.rpc("join_family", { p_code: code });
-      if (r.error) throw r.error;
-      S.joinCode = "";
-    });
-    if (S.session && !S.joinCode) { S.view = "loading"; render(); route(); }
+  if (f === "join") {   // v64: koppelcode van 6 cijfers (js/koppelen.js)
+    const raw = g("pcode").value, code = pairCodeFrom(raw) || raw.replace(/\D/g, "");
+    S.pairTyped = raw;
+    if (!/^\d{6}$/.test(code) && !PAIR_RE.test(raw)) { S.pairMsg = "Vul de 6 cijfers in die je ouder ziet."; render(); document.getElementById("pcode")?.focus(); return; }
+    await pairClaim(code);
   }
   if (f === "auth") {
     const m = S.authMode, email = g("email")?.value.trim(), pass = g("pass")?.value;

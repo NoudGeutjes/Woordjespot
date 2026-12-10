@@ -129,8 +129,11 @@ function readHash() {
     } catch {}
     history.replaceState(null, "", location.pathname + location.search);
   }
-  m = h.match(/^#code=([A-Za-z0-9]+)/);
-  if (m) { S.joinCode = m[1].toUpperCase(); history.replaceState(null, "", location.pathname + location.search); }
+  // v64: koppellink of QR-code (#koppel=…); oude links met de gezinscode (#code=…) werken niet meer
+  m = h.match(/^#koppel=([A-Za-z0-9]+)/);
+  if (m) { S.pairCode = m[1]; history.replaceState(null, "", location.pathname + location.search); }
+  if (/^#code=/.test(h)) { S.pairOld = true; S.pairMsg = "Die link werkt niet meer. Vraag je ouder om je telefoon te koppelen."; history.replaceState(null, "", location.pathname + location.search); }
+  if (h === "#telefoons") { S.goPhones = true; history.replaceState(null, "", location.pathname + location.search); }
 }
 
 /* ---------- welk toestel is dit? ---------- */
@@ -172,6 +175,7 @@ function fmtWhen(ts) {
 }
 async function loadDevices() {
   const r = await sb.rpc("family_devices");
+  await pairLoadWaiting().catch(() => {});   // v64: telefoons die op toestemming wachten
   if (!r.error) { S.devices = r.data || []; S.deviceCount = S.devices.length; return; }
   S.devices = null;  // database nog niet bijgewerkt: alleen het aantal tonen
   const c = await sb.from("members").select("user_id", { count: "exact", head: true }).eq("family_id", S.family.id).in("role", ["device", "kid"]);
@@ -200,7 +204,7 @@ async function loadAll() {
   S.family = f.data; S.kids = k.data || [];
   S.codes = null;
   if (isParent()) {
-    const c = await sb.rpc("family_codes");
+    const [c] = await Promise.all([sb.rpc("family_codes"), pairLoadWaiting().catch(() => {})]);   // v64: wachtende telefoons voor de melding op het startscherm
     if (!c.error) S.codes = c.data;
     else { const o = await sb.from("families").select("join_code").eq("id", fid).single(); if (!o.error) S.codes = { ...o.data, kids: null }; }
   }
@@ -228,16 +232,27 @@ async function route() {
     const { data } = await sb.auth.getSession();
     S.session = data.session;
     if (S.recovery && S.session) { S.view = "auth"; S.authMode = "newpass"; S.authMsg = "Kies een nieuw wachtwoord."; render(); return; }
-    if (!S.session) { S.view = S.joinCode ? "join" : "welcome"; render(); return; }
+    if (S.pairCode) {   // v64: koppellink of gescande QR-code
+      const c = S.pairCode; S.pairCode = null;
+      if (!S.session || S.session.user.is_anonymous) { pairClaim(c); return; }
+      toast("Deze koppellink is voor de telefoon van een kind.");
+    }
+    if (!S.session) { S.view = S.pairOld ? "join" : otpPending() ? "auth" : "welcome"; if (S.view === "auth") S.authMode = "code"; S.pairOld = false; render(); return; }
     await loadMember();
     lsSet("wp-pcode", null);  // restje van de oudercode (vervallen in versie 16)
     if (!S.member) {
       const st = await sb.rpc("my_status");  // gezin uitgezet door de beheerder?
       S.view = !st.error && st.data === "disabled" ? "disabled" : S.session.user.is_anonymous ? "join" : "setup";
+      if (S.view === "join") {   // v64: wacht deze telefoon nog op toestemming van de ouder?
+        const ps = await sb.rpc("pair_status");
+        if (!ps.error && ps.data === "wacht") { S.pairWait = "wacht"; pairPoll(); }
+      }
       render(); return;
     }
     helloDevice();
     await loadAll();
+    if (S.goPhones && isParent()) { S.goPhones = false; goPhones(); return; }   // v64: melding "Een telefoon wil meedoen"
+    S.goPhones = false;
     if (isParent() && lsGet("wp-import")) { const imp = takeImport(); if (imp) { routeImport(imp); return; } }   // v61: naar de lijst waar de scanner voor geopend is, of laten kiezen
     const open = lsGet("wp-open");
     if (myKid() && kidById(myKid())) { S.kidId = myKid(); restoreSel(S.kidId); S.view = "kid"; }

@@ -39,6 +39,7 @@ De app-code is verdeeld over gewone scripts (geen modules, geen build-stap) die 
 - `js/beheer.js` – Beheer (kinderen, codes, telefoons, oefentijd, lijsten, plakken)
 - `js/lijstopslag.js` (sinds v46) – automatisch opslaan in de lijsteditor
 - `js/meldingen.js` (sinds v56) – app installeren en meldingen op de telefoon (Web Push; Edge Function `supabase/functions/meldingen`, zie `docs/app-en-meldingen-v56.md` in de test-repository)
+- `js/koppelen.js` (sinds v64) – ouders inloggen met een code per mail (`signInWithOtp`/`verifyOtp`, `viewAuthCode`) en telefoons koppelen: QR-code/6 cijfers (10 min, één keer), koppellink (24 uur, ouder moet toestaan), scannen in de app (BarcodeDetector of `vendor/jsqr.js`, pas geladen bij scannen), wachtende telefoons. Database: `pair_*` in `schema.sql`; de gezinscode (`join_family`) is vervallen. QR maken: `vendor/qrcode.js`. Mailtemplates met `{{ .Token }}`: `supabase/mails/inlogcode.html` (Magic Link) en `bevestigen.html` (Confirm signup).
 - `js/acties.js` – alle klikken en formulieren
 - `app.js` – nieuwe versie herkennen (`checkVersion`) en de app starten; moet als laatste en moet `app.js` heten
 Regels: code die direct bij het laden draait mag alleen namen uit hetzelfde of een eerder bestand gebruiken (binnen functies maakt de volgorde niet uit). Geen namen gebruiken die de browser al heeft (zoals `open`, `close`, `name`, `top`, `status`). Een nieuw bestand ook in `index.html` en in `SHELL` in `sw.js` zetten, en alle `?v=` samen ophogen.

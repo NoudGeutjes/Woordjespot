@@ -304,27 +304,7 @@ begin
   return fid;
 end $$;
 
--- Telefoon van een kind sluit zich aan met de gezinscode.
--- De oudercode is vervallen (versie 16): twee ouders gebruiken hetzelfde account.
--- Sinds versie 25 kan aansluiten niet meer met de eigen code van een kind (kid_codes): elk kind kiest
--- een geheime code die op het toestel wordt gevraagd. Telefoons die al met zo'n code meedoen, blijven werken.
-create or replace function public.join_family(p_code text) returns text
-language plpgsql security definer set search_path = public as $$
-declare fid uuid; kid uuid; r text; c text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
-begin
-  if auth.uid() is null then raise exception 'Niet ingelogd'; end if;
-  select id into fid from public.families where join_code = c;
-  if fid is not null then r := 'device';
-  else
-    raise exception 'Deze code klopt niet. Vul de gezinscode in.';
-  end if;
-  if exists (select 1 from public.families where id = fid and disabled_at is not null) then
-    raise exception 'Dit gezin is uitgezet. Vraag je ouder om contact op te nemen met Woordjespot.';
-  end if;
-  insert into public.members(user_id, family_id, role, kid_id) values (auth.uid(), fid, r, kid)
-    on conflict (user_id) do update set family_id = excluded.family_id, role = excluded.role, kid_id = excluded.kid_id;
-  return r;
-end $$;
+-- Aansluiten met de gezinscode (join_family) is vervallen in versie 64: zie "telefoon koppelen" verderop.
 
 -- Punten opslaan na het oefenen (sinds versie 15).
 -- De telefoon stuurt alleen wat er sinds de vorige keer bij of af is gegaan (p_delta, over p_n antwoorden)
@@ -769,6 +749,172 @@ language plpgsql security definer set search_path = public as $$
 begin
   if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
   delete from public.members where user_id = p_user and family_id = public.my_family() and role in ('device','kid');
+end $$;
+
+-- ---------- telefoon koppelen (v64) ----------
+-- Vervangt de gezinscode. Een ouder maakt in Beheer → Instellingen → "Telefoon toevoegen" een koppelcode:
+-- 6 cijfers (ook als QR-code), 10 minuten geldig, één keer te gebruiken. De ouder staat er dan bij: meteen gekoppeld.
+-- Of een koppellink om te sturen (bijv. via WhatsApp): 24 uur geldig, één keer te gebruiken, en de ouder moet het
+-- toestel daarna nog toestaan (melding op de telefoon van de ouder, en zichtbaar bij Beheer → Instellingen).
+-- Raden tegengaan: per toestel 8 foute codes in 15 minuten = wachten; voor alle toestellen samen 300 fout in 10 minuten = even wachten.
+create table if not exists public.pair_codes (
+  id          uuid primary key default gen_random_uuid(),
+  family_id   uuid not null references public.families on delete cascade,
+  code        text not null unique,
+  kind        text not null check (kind in ('code', 'link')),
+  status      text not null default 'open' check (status in ('open', 'wacht', 'ok', 'nee')),
+  created_at  timestamptz not null default now(),
+  expires_at  timestamptz not null,
+  claimed_by  uuid references auth.users on delete cascade,
+  claimed_at  timestamptz,
+  device_name text
+);
+create index if not exists pair_codes_family_idx on public.pair_codes(family_id);
+create index if not exists pair_codes_claimed_idx on public.pair_codes(claimed_by);
+create table if not exists public.pair_fails (
+  id      bigserial primary key,
+  user_id uuid,
+  at      timestamptz not null default now()
+);
+create index if not exists pair_fails_at_idx on public.pair_fails(at);
+alter table public.pair_codes enable row level security;   -- geen policies: alleen via functies
+alter table public.pair_fails enable row level security;
+revoke all on public.pair_codes, public.pair_fails from anon, authenticated;
+
+-- Ouder maakt een koppelcode ('code') of koppellink ('link'). Een vorige, nog niet gebruikte code van dezelfde soort vervalt.
+create or replace function public.pair_new(p_kind text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare fid uuid := public.my_family(); c text; r public.pair_codes; k text := case when p_kind = 'link' then 'link' else 'code' end;
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  delete from public.pair_codes where expires_at < now() - interval '2 days';
+  delete from public.pair_codes where family_id = fid and kind = k and status = 'open';
+  loop
+    c := case when k = 'code' then lpad((floor(random() * 1000000))::int::text, 6, '0')
+              else upper(substr(translate(encode(extensions.gen_random_bytes(24), 'base64'), '+/=lIO0', ''), 1, 20)) end;
+    exit when length(c) = case when k = 'code' then 6 else 20 end and not exists (select 1 from public.pair_codes where code = c);
+  end loop;
+  insert into public.pair_codes(family_id, code, kind, expires_at)
+    values (fid, c, k, now() + case when k = 'code' then interval '10 minutes' else interval '24 hours' end)
+    returning * into r;
+  return jsonb_build_object('id', r.id, 'code', r.code, 'kind', r.kind, 'expires_at', r.expires_at);
+end $$;
+
+-- Ouder kijkt of de code al gebruikt is (de app vraagt dit elke paar seconden zolang het venster open is)
+create or replace function public.pair_check(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_parent() then null else
+    (select jsonb_build_object('status', case when p.status = 'open' and p.expires_at < now() then 'verlopen' else p.status end,
+       'device', p.device_name, 'expires_at', p.expires_at)
+     from public.pair_codes p where p.id = p_id and p.family_id = public.my_family()) end
+$$;
+
+-- Ouder trekt een code of link in (venster dicht)
+create or replace function public.pair_drop(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  delete from public.pair_codes where id = p_id and family_id = public.my_family() and status = 'open';
+end $$;
+
+-- Toestellen die via een link op goedkeuring wachten (alleen ouders)
+create or replace function public.pair_waiting() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when not public.is_parent() then '[]'::jsonb else
+    coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'device', p.device_name, 'at', p.claimed_at) order by p.claimed_at)
+      from public.pair_codes p where p.family_id = public.my_family() and p.status = 'wacht'
+        and p.claimed_at > now() - interval '7 days'), '[]'::jsonb) end
+$$;
+
+-- Kindertoestel vult een koppelcode in (6 cijfers) of opent een koppellink. Geeft 'ok' (gekoppeld), 'wacht' (ouder moet nog toestaan)
+-- of 'fout' (code klopt niet of is verlopen).
+create or replace function public.pair_claim(p_code text, p_name text) returns text
+language plpgsql security definer set search_path = public as $$
+declare raw text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g')); r public.pair_codes; nm text := left(nullif(trim(p_name), ''), 60);
+begin
+  if auth.uid() is null then raise exception 'Niet ingelogd'; end if;
+  -- alleen een toestel zonder account (anoniem) kan gekoppeld worden; een ouderaccount nooit
+  if exists (select 1 from public.members where user_id = auth.uid() and role = 'parent')
+     or exists (select 1 from auth.users where id = auth.uid() and not coalesce(is_anonymous, false)) then
+    raise exception 'Op dit toestel ben je ingelogd als ouder. Log eerst uit.';
+  end if;
+  delete from public.pair_fails where at < now() - interval '1 hour';
+  if (select count(*) from public.pair_fails where user_id = auth.uid() and at > now() - interval '15 minutes') >= 8 then
+    raise exception 'Te vaak een verkeerde code. Wacht een kwartier en vraag je ouder om een nieuwe code.';
+  end if;
+  if (select count(*) from public.pair_fails where at > now() - interval '10 minutes') >= 300 then
+    raise exception 'Het is even druk. Probeer het over een paar minuten opnieuw.';
+  end if;
+  select * into r from public.pair_codes where code = raw and status = 'open' and expires_at > now() for update;
+  if r is null then
+    -- geen raise: dan zou ook deze registratie van de foute poging teruggedraaid worden
+    insert into public.pair_fails(user_id) values (auth.uid());
+    return 'fout';
+  end if;
+  if exists (select 1 from public.families where id = r.family_id and disabled_at is not null) then
+    raise exception 'Dit gezin is uitgezet. Vraag je ouder om contact op te nemen met Woordjespot.';
+  end if;
+  -- eerdere wachtende verzoeken van dit toestel vervallen
+  update public.pair_codes set status = 'nee' where claimed_by = auth.uid() and status = 'wacht';
+  if r.kind = 'code' then
+    update public.pair_codes set status = 'ok', claimed_by = auth.uid(), claimed_at = now(), device_name = nm where id = r.id;
+    insert into public.members(user_id, family_id, role, kid_id, device_name, last_seen) values (auth.uid(), r.family_id, 'device', null, nm, now())
+      on conflict (user_id) do update set family_id = excluded.family_id, role = 'device', kid_id = null, unlocked = '{}',
+        device_name = excluded.device_name, last_seen = now(), label = null;
+    return 'ok';
+  end if;
+  update public.pair_codes set status = 'wacht', claimed_by = auth.uid(), claimed_at = now(), device_name = nm where id = r.id;
+  begin
+    perform public.push_family(r.family_id, 'pair', '📲 Een telefoon wil meedoen',
+      coalesce(nm, 'Een toestel') || ' opende jullie koppellink. Tik om het toe te staan.', null, 'pair', './#telefoons');
+  exception when others then null;
+  end;
+  return 'wacht';
+end $$;
+
+-- Kindertoestel vraagt hoe het staat: 'ok' (gekoppeld), 'wacht', 'nee' (geweigerd) of null (niets gevraagd)
+create or replace function public.pair_status() returns text
+language sql stable security definer set search_path = public as $$
+  select case when exists (select 1 from public.members where user_id = auth.uid()) then 'ok'
+    else (select p.status from public.pair_codes p where p.claimed_by = auth.uid() and p.status in ('wacht', 'nee')
+          order by p.claimed_at desc limit 1) end
+$$;
+
+-- Kindertoestel stopt met wachten
+create or replace function public.pair_cancel() returns void
+language sql security definer set search_path = public as $$
+  update public.pair_codes set status = 'nee' where claimed_by = auth.uid() and status = 'wacht'
+$$;
+
+-- Ouder staat een wachtend toestel toe of weigert het
+create or replace function public.pair_decide(p_id uuid, p_ok boolean) returns text
+language plpgsql security definer set search_path = public as $$
+declare r public.pair_codes;
+begin
+  if not public.is_parent() then raise exception 'Alleen voor ouders'; end if;
+  select * into r from public.pair_codes where id = p_id and family_id = public.my_family() and status = 'wacht' for update;
+  if r is null then raise exception 'Dit verzoek bestaat niet meer'; end if;
+  if not coalesce(p_ok, false) then
+    update public.pair_codes set status = 'nee' where id = r.id;
+    return 'nee';
+  end if;
+  if exists (select 1 from public.members where user_id = r.claimed_by and role = 'parent')
+     or exists (select 1 from auth.users where id = r.claimed_by and not coalesce(is_anonymous, false)) then
+    update public.pair_codes set status = 'nee' where id = r.id;
+    raise exception 'Dit toestel is nu als ouder ingelogd';
+  end if;
+  update public.pair_codes set status = 'ok' where id = r.id;
+  insert into public.members(user_id, family_id, role, kid_id, device_name, last_seen) values (r.claimed_by, r.family_id, 'device', null, r.device_name, now())
+    on conflict (user_id) do update set family_id = excluded.family_id, role = 'device', kid_id = null, unlocked = '{}',
+      device_name = excluded.device_name, last_seen = now(), label = null;
+  return 'ok';
+end $$;
+
+-- De gezinscode werkt niet meer om aan te sluiten (v64). Telefoons die al meedoen blijven gewoon werken.
+create or replace function public.join_family(p_code text) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  raise exception 'De gezinscode is vervangen door een koppelcode. Vraag je ouder: Beheer → Instellingen → Telefoon toevoegen.';
 end $$;
 
 -- ---------- reservekopie ----------
@@ -1253,8 +1399,8 @@ begin
   select coalesce(jsonb_agg(jsonb_build_object('endpoint', s.endpoint, 'p256dh', s.p256dh, 'auth', s.auth,
            'title', left(p_title, 120), 'body', left(p_body, 240), 'url', p_url, 'tag', p_tag)), '[]'::jsonb) into msgs
     from public.push_subs s join public.members m on m.user_id = s.user_id and m.family_id = s.family_id
-    where s.family_id = p_family and coalesce((s.prefs->>p_kind)::boolean, false)
-      and (case when p_kind in ('goal', 'done') then m.role = 'parent' when p_kind = 'list' then m.role <> 'parent' else true end)
+    where s.family_id = p_family and (p_kind = 'pair' or coalesce((s.prefs->>p_kind)::boolean, false))
+      and (case when p_kind in ('goal', 'done', 'pair') then m.role = 'parent' when p_kind = 'list' then m.role <> 'parent' else true end)
       and (p_kids is null or coalesce(jsonb_array_length(s.prefs->'kids'), 0) = 0
            or exists (select 1 from unnest(p_kids) x where (s.prefs->'kids') ? x::text));
   perform public.push_dispatch(p_kind, p_family, msgs);
@@ -1366,7 +1512,9 @@ grant execute on function public.create_family(text, text), public.join_family(t
   public.admin_set_family_active(uuid, boolean), public.admin_delete_account(uuid),
   public.kids_with_pin(), public.kid_unlock(uuid, text, boolean), public.kid_lock(uuid), public.reset_kid_pin(uuid),
   public.push_public_key(), public.push_save(text, text, text, jsonb), public.push_mine(text), public.push_remove(text),
-  public.push_test(text), public.practice_done(uuid, int, int, int, text, text)
+  public.push_test(text), public.practice_done(uuid, int, int, int, text, text),
+  public.pair_new(text), public.pair_check(uuid), public.pair_drop(uuid), public.pair_waiting(), public.pair_claim(text, text),
+  public.pair_status(), public.pair_cancel(), public.pair_decide(uuid, boolean)
   to authenticated;
 -- alleen voor de Edge Function `meldingen` (service role)
 revoke execute on function public.push_keys_get(), public.push_keys_init(text, text, text), public.push_gone(text[]) from authenticated;

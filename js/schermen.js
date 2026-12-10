@@ -31,9 +31,9 @@ function viewWelcome() {
   return `<section class="access-welcome stack-lg">
     <div class="welcome-hero">${brandMark(true,"h1")}<h2>Oefen precies de woordjes van je toets.</h2><p class="lead">Oefen op jouw manier.<br>Spaar voor iets leuks.</p></div>
     <div class="welcome-jar" aria-hidden="true">${playfulJar(.55)}</div>
-    <button class="btn-primary btn-block btn-lg" data-act="go-join">Ik heb een code <span aria-hidden="true">→</span></button>
+    <button class="btn-primary btn-block btn-lg" data-act="go-join">Ik ben een kind <span aria-hidden="true">→</span></button>
     <button class="btn-ghost btn-block" data-act="go-auth">Ik ben ouder</button>
-    <p class="small muted center">Je ouder zet de woordjes en je beloning klaar.</p>
+    <p class="small muted center">Je ouder koppelt je telefoon in een paar tellen en zet de woordjes en je beloning klaar.</p>
     <div class="card welcome-feats">
       <h3>Zo werkt het</h3>
       <ul>
@@ -45,23 +45,19 @@ function viewWelcome() {
     <button class="linkbtn center-self" data-act="tour-open" data-v="parent">Hoe werkt Woordjespot?</button>
   </section>`;
 }
-function viewJoin() {
-  return visualTopBar("Code invullen", "welcome") + `<form class="card access-form stack-lg" data-form="join" autocomplete="off">
-    <p>Vul de gezinscode in die je van je ouder hebt gekregen. Daarna tik je op je eigen naam en kun je oefenen.</p>
-    <input id="jcode" class="pin code-in" maxlength="10" value="${esc(S.joinCode)}" placeholder="ABC123" aria-label="Code" autocapitalize="characters">
-    <button class="btn-primary btn-block" type="submit" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : "Doe mee"}</button>
-  </form>`;
-}
+// v64: koppelen met een QR-code of 6 cijfers van de ouder (js/koppelen.js); de gezinscode is vervallen
+function viewJoin() { return viewPair(); }
 function viewAuth() {
   const m = S.authMode;
+  if (m === "code" || m === "signup") return viewAuthCode();   // v64: standaard inloggen met een code per mail
   const title = m === "signup" ? "Account maken" : m === "reset" ? "Wachtwoord vergeten" : m === "newpass" ? "Nieuw wachtwoord" : "Inloggen";
   return visualTopBar(title, m === "newpass" ? "" : "welcome") + `<form class="card access-form stack-lg" data-form="auth">
-    ${m !== "newpass" ? `<div class="seg"><button type="button" data-act="auth-mode" data-v="login" aria-pressed="${m === "login"}">Inloggen</button><button type="button" data-act="auth-mode" data-v="signup" aria-pressed="${m === "signup"}">Account maken</button></div>` : ""}
     ${S.authMsg ? `<div class="card small">${esc(S.authMsg)}</div>` : ""}
     ${m !== "newpass" ? `<div class="field"><label class="label" for="email">E-mailadres</label><input id="email" type="email" autocomplete="email" required></div>` : ""}
     ${m !== "reset" ? `<div class="field"><label class="label" for="pass">${m === "newpass" ? "Nieuw wachtwoord" : "Wachtwoord"}</label><input id="pass" type="password" minlength="8" autocomplete="${m === "login" ? "current-password" : "new-password"}" required>${m !== "login" ? `<span class="small muted">Minstens 8 tekens.</span>` : ""}</div>` : ""}
     <button class="btn-primary btn-block" type="submit" ${S.busy ? "disabled" : ""}>${S.busy ? "Even geduld…" : m === "signup" ? "Account maken" : m === "reset" ? "Stuur herstelmail" : m === "newpass" ? "Opslaan" : "Inloggen"}</button>
     ${m === "login" ? `<button type="button" class="linkbtn" data-act="auth-mode" data-v="reset">Wachtwoord vergeten?</button>` : ""}
+    ${m !== "newpass" ? `<button type="button" class="linkbtn" data-act="auth-mode" data-v="code">Inloggen met een code per mail</button>` : ""}
   </form>`;
 }
 function viewSetup() {
@@ -103,7 +99,7 @@ function viewHome() {
     </div>` : "";
   // v56: uitnodiging om de app te installeren, en op een kindertelefoon onderaan de kaart "App en meldingen"
   const app = isDevice() ? `<details class="app-details"${S.appOpen ? " open" : ""}><summary>📲 App en meldingen</summary>${appCardHtml()}</details>` : "";
-  return visualTopBar() + `<div class="stack-lg">${installBannerHtml()}${S.kids.length ? `<div class="page-heading"><h1>Wie gaat er oefenen?</h1></div>` : ""}<div class="kids">${cards}</div>${empty}${team}${app}
+  return visualTopBar() + `<div class="stack-lg">${pairBannerHtml()}${installBannerHtml()}${S.kids.length ? `<div class="page-heading"><h1>Wie gaat er oefenen?</h1></div>` : ""}<div class="kids">${cards}</div>${empty}${team}${app}
     <div class="footer small muted">${esc(S.family?.name || "")} · ${isParent() ? "ouder" : myKid() ? "telefoon van " + esc(kidById(myKid())?.name || "een kind") : "telefoon van een kind"} · <button class="linkbtn" data-act="ask-logout">Afmelden</button></div></div>`;
 }
 
@@ -280,6 +276,7 @@ function modalHtml() {
   if (M.type === "confirm") return `<div class="overlay" data-act="close-modal-bg"><div class="modal pop">
       <h3>${esc(M.title)}</h3><p>${esc(M.text)}</p>
       <div class="grid2"><button class="btn-ghost" data-act="close-modal">Annuleer</button><button class="btn-primary" data-act="modal-ok">${esc(M.ok || "OK")}</button></div></div></div>`;
+  if (M.type === "pair") return pairModalHtml();   // v64: telefoon toevoegen (js/koppelen.js)
   if (M.type === "info") return `<div class="overlay"><div class="modal modal-celebrate pop"><h2>${esc(M.title)}</h2><p>${esc(M.text)}</p><button class="btn-reward" data-act="close-modal">Joepie!</button></div></div>`;
   return "";
 }

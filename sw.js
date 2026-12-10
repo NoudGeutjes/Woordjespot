@@ -1,8 +1,8 @@
 /* Woordjespot service worker: app werkt als 'echte' app op het beginscherm.
    Altijd eerst het netwerk (zodat updates direct binnenkomen), cache alleen als reserve.
    Sinds v56 ook meldingen (Web Push): tonen en bij een tik de app openen. */
-const CACHE = "woordjespot-v63";
-const SHELL = ["./", "index.html", "app.css?v=63", "js/basis.js?v=63", "js/uitleg.js?v=63", "js/schermen.js?v=63", "js/oefenen.js?v=63", "js/beheer.js?v=63", "js/lijstopslag.js?v=63", "js/meldingen.js?v=63", "js/acties.js?v=63", "app.js?v=63", "vendor/supabase.js", "manifest.webmanifest", "icons/icon-192.png", "icons/logo.png", "icons/logo-klein.png", "icons/taalpatroon.svg"];
+const CACHE = "woordjespot-v64";
+const SHELL = ["./", "index.html", "app.css?v=64", "js/basis.js?v=64", "js/uitleg.js?v=64", "js/schermen.js?v=64", "js/oefenen.js?v=64", "js/beheer.js?v=64", "js/lijstopslag.js?v=64", "js/meldingen.js?v=64", "js/koppelen.js?v=64", "js/acties.js?v=64", "app.js?v=64", "vendor/supabase.js", "vendor/qrcode.js?v=64", "manifest.webmanifest", "icons/icon-192.png", "icons/logo.png", "icons/logo-klein.png", "icons/taalpatroon.svg"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", e => {
@@ -29,6 +29,8 @@ self.addEventListener("notificationclick", e => {
   const url = new URL(e.notification.data?.url || "./", self.registration.scope).href;
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(list => {
     const open = list.find(c => c.url.startsWith(self.registration.scope));
-    return open ? open.focus() : self.clients.openWindow(url);
+    // v64: een al geopende app krijgt het adres door (bijv. #telefoons: een telefoon wil meedoen)
+    if (open) { try { open.postMessage({ type: "open-url", url }); } catch {} return open.focus(); }
+    return self.clients.openWindow(url);
   }));
 });

@@ -13,13 +13,13 @@ function devicesHtml(dis) {
   let rows = "";
   if (list === undefined) rows = `<p class="small muted">Laden…</p>`;
   else if (list === null) rows = `<p class="small muted">Nu aangemeld: ${n ?? "…"} ${n === 1 ? "telefoon" : "telefoons"}. Draai de nieuwe database-opzet (supabase/schema.sql) om te zien welke telefoons het zijn.</p>`;
-  else if (!list.length) rows = `<p class="small muted">Er is nog geen telefoon gekoppeld. Geef de kinderen de gezinscode (hierboven).</p>`;
+  else if (!list.length) rows = `<p class="small muted">Er is nog geen telefoon gekoppeld.</p>`;
   else {
     const order = id => { const i = S.kids.findIndex(k => k.id === id); return i < 0 ? 999 : i; };
     rows = [...list].sort((a, b) => order(a.kid_id) - order(b.kid_id) || String(a.since).localeCompare(String(b.since))).map(d => {
       const kid = d.role === "kid" ? kidById(d.kid_id) : null;
       const who = d.role === "kid" ? (kid ? "Oefent alleen voor " + esc(kid.name) + " (oude eigen code)" : "Oefent voor een verwijderd kind")
-        : "Gezinscode · voor alle kinderen";
+        : "Voor alle kinderen";
       const icon = /computer|Mac|Chromebook/.test(d.device || "") ? "💻" : /iPad|tablet/.test(d.device || "") ? "📲" : "📱";
       const title = d.label || d.device || "Onbekend toestel";
       const sub = [d.label && d.device ? esc(d.device) : "", d.device ? "" : "nog niet geopend sinds de laatste update",
@@ -30,9 +30,12 @@ function devicesHtml(dis) {
         <button class="btn-sm btn-danger" data-act="remove-device" data-dev="${d.id}" ${dis}>${S.confirmDev === d.id ? "Echt ontkoppelen?" : "Ontkoppelen"}</button></div>`;
     }).join("");
   }
-  return `<div class="card stack"><h3>Telefoons van de kinderen</h3>
+  return `<div class="card stack" id="telefoons"><h3>Telefoons van de kinderen</h3>
+    ${pairWaitingHtml(dis)}
+    <p class="small muted">Koppel een telefoon of tablet: jij laat een QR-code zien, je kind scant hem in Woordjespot (of vult de 6 cijfers in). Daarna tikt je kind op de eigen naam en kan het oefenen.</p>
+    <button class="btn-primary btn-block" data-act="pair-open" ${dis}>+ Telefoon toevoegen</button>
     <div>${rows}</div>
-    <p class="small muted">Een ontkoppelde telefoon kan niet meer oefenen tot de gezinscode opnieuw is ingevuld. Is de gezinscode uitgelekt? Maak dan hierboven een nieuwe.</p>
+    <p class="small muted">Een ontkoppelde telefoon kan niet meer oefenen tot je hem opnieuw koppelt.</p>
     ${n > 1 ? `<button class="btn-sm btn-danger" data-act="kick-devices" ${dis}>${S.confirmKick ? "Echt allemaal ontkoppelen?" : "Alle kindertelefoons ontkoppelen"}</button>` : ""}</div>`;
 }
 function viewParent() {
@@ -86,19 +89,9 @@ function viewParent() {
     }).join("") + `<p class="small muted">Tip: verberg oude lijsten na de toets, dan oefenen ze alleen wat nu belangrijk is.</p>`;
   } else {
     const t = st.team;
-    body = `<div class="card stack"><h3>Gezinscode voor de kinderen</h3>
-        <div class="code">${esc(S.codes?.join_code || "…")}</div>
-        <p class="small muted">Met de gezinscode doet een telefoon of tablet mee en ziet hij alle kinderen. Om te oefenen tikt een kind op de eigen naam.</p>
-        <p class="small muted">Op de telefoon: open <b>${esc(SITE.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</b>, tik op "Ik heb een code" en vul de code in. Of stuur deze link:</p>
-        <div class="row"><input id="joinlink" readonly value="${esc(SITE + "#code=" + (S.codes?.join_code || ""))}"><button class="btn-sm" data-act="copy" data-target="joinlink">Kopieer</button></div>
-        <details><summary class="small">Zelf een code kiezen</summary>
-          <div class="stack mt-2">
-            <p class="small muted">6 tot 10 letters of cijfers. Kies iets wat niet makkelijk te raden is, want met deze code kom je in jullie gezin. Telefoons die al meedoen blijven aangemeld.</p>
-            <div class="grid2"><input id="own-code" maxlength="10" placeholder="Bijv. ZEBRA42" aria-label="Eigen gezinscode" autocapitalize="characters" class="upper"><button data-act="set-join-code" ${dis}>Code instellen</button></div>
-          </div></details>
-        <button class="btn-sm btn-ghost" data-act="new-codes" ${dis}>${S.confirmCodes ? "Echt een nieuwe gezinscode maken?" : "Nieuwe gezinscode laten maken"}</button></div>
+    body = `${devicesHtml(dis)}
       <div class="card stack"><h3>Twee ouders</h3>
-        <p class="small muted">Wil de andere ouder ook beheren? Log dan op die telefoon in met hetzelfde e-mailadres en wachtwoord als jij.</p></div>
+        <p class="small muted">Wil de andere ouder ook beheren? Log dan op die telefoon in met hetzelfde e-mailadres als jij. Je krijgt dan een code per mail.</p></div>
       <div class="card stack"><h3>Gezin</h3>
         <div class="field"><label class="label" for="fam-name">Naam</label><input id="fam-name" value="${esc(S.family.name)}" maxlength="40"></div>
         <div class="field"><label class="label" for="cap">Maximaal te verdienen punten per kind per dag (0 = geen maximum)</label><input id="cap" type="number" min="0" step="10" inputmode="numeric" value="${st.dailyCap}"></div>
@@ -115,11 +108,10 @@ function viewParent() {
         <p class="small muted">Nodig als een kind op de eigen telefoon een prijs claimt. Na 5 foute pogingen kan er 15 minuten geen prijs geclaimd worden.</p>
         <div class="grid2"><input id="newpin" type="password" inputmode="numeric" maxlength="8" placeholder="Nieuwe code (4-8 cijfers)" aria-label="Nieuwe pincode"><button data-act="save-pin" ${dis}>Wijzig code</button></div></div>
       ${appCardHtml()}
-      ${devicesHtml(dis)}
       <div class="footer"><button class="linkbtn" data-act="ask-logout">Uitloggen</button></div>`;
   }
   return `<div class="parent-screen">` + visualTopBar("Beheer", "home") + `<div class="stack-lg">
-    <div class="page-heading"><h1>${S.parentTab === "kids" ? "Kinderen & beloningen" : S.parentTab === "lists" ? "Woordenlijsten" : "Alles voor jullie gezin"}</h1><p class="muted">${S.parentTab === "kids" ? "Ieder een eigen pot. Samen lekker oefenen." : S.parentTab === "lists" ? "De woordjes van school, klaar voor een ronde." : "Codes, sparen en telefoons op één plek."}</p></div><div class="ptabs">${tabs.map(([t, n]) => `<button class="btn-sm" data-act="ptab" data-v="${t}" aria-pressed="${S.parentTab === t}">${n}</button>`).join("")}</div>
+    <div class="page-heading"><h1>${S.parentTab === "kids" ? "Kinderen & beloningen" : S.parentTab === "lists" ? "Woordenlijsten" : "Alles voor jullie gezin"}</h1><p class="muted">${S.parentTab === "kids" ? "Ieder een eigen pot. Samen lekker oefenen." : S.parentTab === "lists" ? "De woordjes van school, klaar voor een ronde." : "Telefoons, sparen en codes op één plek."}</p></div><div class="ptabs">${tabs.map(([t, n]) => `<button class="btn-sm" data-act="ptab" data-v="${t}" aria-pressed="${S.parentTab === t}">${n}</button>`).join("")}</div>
     ${body}</div></div>`;
 }
 
