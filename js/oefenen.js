@@ -5,6 +5,21 @@
 
 /* ---------- oefenen ---------- */
 const wkey = (w, lang) => (lang || "") + ":" + String(w.vt || "").trim().toLowerCase();
+// v66: "gekend" per richting en niet meer voor altijd. Per woord: s/m/d = reeks, gekend en laatste goede dag voor
+// NL → vreemde taal; sr/mr/dr hetzelfde voor vreemde taal → NL. Oude gegevens (alleen m, zonder datum) tellen als
+// NL → vreemde taal en blijven gekend tot het woord weer langskomt. Na KNOWN_DAYS dagen zonder goed antwoord is
+// een woord niet meer gekend: dan komt het vaker terug en levert het weer volle punten op; één keer goed = weer gekend.
+const KNOWN_DAYS = 21;
+const daysSince = d => d ? Math.round((Date.parse(today()) - Date.parse(d)) / 864e5) : 0;
+const dirKeys = dir => dir === "vt2nl" ? { s: "sr", m: "mr", d: "dr" } : { s: "s", m: "m", d: "d" };
+function isKnown(st, dir) {
+  if (!st) return false;
+  const k = dirKeys(dir);
+  return !!st[k.m] && daysSince(st[k.d]) <= KNOWN_DAYS;
+}
+// Gekend voor de gekozen richting; bij "door elkaar" in beide richtingen
+const knownFor = (st, dir) => dir === "mix" ? isKnown(st, "nl2vt") && isKnown(st, "vt2nl") : isKnown(st, dir || "nl2vt");
+const knownAny = st => isKnown(st, "nl2vt") || isKnown(st, "vt2nl");
 const ARTICLES = /^(le|la|les|un|une|des|du|der|die|das|den|dem|ein|eine|einen|the|a|an|to|el|los|las|una|de|het|een)\s+|^l'/i;
 function norm(s) { return String(s || "").toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, " ").replace(/[.!?;:]+$/g, "").trim(); }
 function noAccents(s) { return norm(s).replace(/ß/g, "ss").normalize("NFD").replace(/[̀-ͯ]/g, ""); }
@@ -31,26 +46,38 @@ function splitWord(w) {
   return a.map((x, i) => ({ nl: x.trim(), vt: b[i].trim() }));
 }
 const expandWords = ws => (ws || []).filter(w => w.nl && w.vt).flatMap(splitWord);
+// v66: een komma is geen "of" meer: bij "ja, graag" moet je "ja, graag" (of "ja graag") typen.
+// Alleen een deel typen ("ja") is "bijna goed" (near-part). Meerdere betekenissen scheid je met ; of /.
 function variants(answer) {
   const base = String(answer || ""), out = new Set();
-  const parts = base.split(/\s*[\/;]\s*|\s*,\s*(?=\S)/).filter(Boolean);
+  const parts = base.split(/\s*[\/;]\s*/).filter(Boolean);
   const combos = base.split(/\s*;\s*/).flatMap(slashCombos);
-  for (const p of parts.concat(combos, [base])) { out.add(norm(p)); out.add(norm(p.replace(/\([^)]*\)/g, ""))); out.add(norm(p.replace(/[()]/g, ""))); }
+  for (const p of parts.concat(combos, [base])) {
+    for (const x of [p, p.replace(/\([^)]*\)/g, ""), p.replace(/[()]/g, "")]) { out.add(norm(x)); out.add(norm(x.replace(/\s*,\s*/g, " "))); }
+  }
   return [...out].filter(Boolean);
 }
+// De stukken tussen komma's, alleen als het antwoord echt een komma heeft (voor "bijna goed")
+function commaParts(answer) {
+  return [...new Set(variants(answer).filter(v => v.includes(",")).flatMap(v => v.split(/\s*,\s*/)).map(norm).filter(Boolean))];
+}
+// v66: apostrof vergeten of een spatie in plaats van de apostrof (l ecole, lecole, dont) = bijna goed
+const noApos = s => noAccents(s).replace(/['\s]/g, "");
 function check(typed, answer) {
   const t = norm(typed); if (!t) return "bad";
   const vs = variants(answer);
   if (vs.includes(t)) return "good";
   if (vs.some(v => noAccents(v) === noAccents(t))) return "near-accent";
+  if (vs.some(v => v.includes("'") && noApos(v) === noApos(t))) return "near-apos";
   if (vs.some(v => noAccents(v.replace(ARTICLES, "")) === noAccents(t.replace(ARTICLES, "")))) return "near-article";
+  if (commaParts(answer).some(v => noAccents(v) === noAccents(t))) return "near-part";
   return "bad";
 }
 function buildQueue(kid) {
   const p = prog(kid), lang = S.sel.lang, words = [];
   for (const id of S.sel.lists) for (const w of expandWords(S.lists[id]?.words)) words.push(w);
   const uniq = [...new Map(words.map(w => [norm(w.vt) + "|" + norm(w.nl), w])).values()];
-  const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: st.m ? 1 : 3 + (st.w || 0) * 2 + Math.min(4, st.fl || 0) }; });
+  const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: knownFor(st, S.sel.dir) ? 1 : 3 + (st.w || 0) * 2 + Math.min(4, st.fl || 0) }; });
   const n = Math.min(10, pool.length), out = [];
   while (out.length < n && pool.length) {
     const sum = pool.reduce((s, x) => s + x.weight, 0); let r = Math.random() * sum, i = 0;
@@ -95,25 +122,28 @@ const MAX_SECS = 90;
 function award(result) {
   const P = S.practice, kid = S.kidId, p = prog(kid), { q } = cur();
   const key = wkey(q.w, P.lang), st = (p.words[key] ||= { s: 0, c: 0, w: 0 });
-  const ok = result !== "bad";
+  const ok = result !== "bad", k = dirKeys(q.dir), wasKnown = isKnown(st, q.dir);
   // Flitsen kijkt het kind zelf na: telt niet mee voor de reeks, de bonussen of "gekend"
   const flash = P.mode === "flash";
   let delta = ok ? (result === "near" ? BASE[P.mode].near : BASE[P.mode].good) : BASE[P.mode].bad;
   const notes = [];
   if (flash) {
-    if (ok) { P.good++; if (st.m) delta = Math.ceil(delta / 2); st.fl = Math.max(0, (st.fl || 0) - 1); }
+    if (ok) { P.good++; if (wasKnown) delta = Math.ceil(delta / 2); st.fl = Math.max(0, (st.fl || 0) - 1); }
     else { P.bad++; st.fl = (st.fl || 0) + 1; }   // vaker terug in de rondjes
   } else if (ok) {
     P.streak++; P.best = Math.max(P.best, P.streak); P.good++;
-    if (st.m && delta > 0) delta = Math.ceil(delta / 2);
+    if (wasKnown && delta > 0) delta = Math.ceil(delta / 2);
     if (P.streak >= 5 && delta > 0) { delta *= 2; notes.push(`🔥 ${P.streak} op rij: dubbele punten`); }
-    st.s++; st.c++;
-    if (st.s >= 3 && !st.m) {
-      st.m = true; P.mastered++;
+    st[k.s] = (st[k.s] || 0) + 1; st.c++;
+    const expired = !!st[k.m] && !wasKnown;
+    st[k.d] = today();
+    if (expired) notes.push("Weer opgefrist: dit woord ken je nog!");
+    else if (st[k.s] >= 3 && !st[k.m]) {
+      st[k.m] = true; P.mastered++;
       if (st.w > 0 && !st.b) { st.b = true; delta += 15; notes.push("Comeback-bonus +15: dit woord ken je nu!"); }
       else notes.push("Dit woord ken je nu!");
     }
-  } else { P.streak = 0; P.bad++; st.s = 0; st.w++; st.m = false; }
+  } else { P.streak = 0; P.bad++; st[k.s] = 0; st.w++; st[k.m] = false; }
   if (p.day?.d !== today()) p.day = { d: today(), e: 0 };
   const dayBefore = p.day.e;
   if (settings().dailyCap > 0) {
@@ -147,6 +177,8 @@ function answer(result, given) {
   let kind = result, msg;
   if (result === "near-accent") { kind = "near"; msg = "Bijna! Let op de accenten of de ß."; }
   else if (result === "near-article") { kind = "near"; msg = "Bijna! Vergeet het lidwoord niet."; }
+  else if (result === "near-apos") { kind = "near"; msg = "Bijna! Let op de apostrof (')."; }
+  else if (result === "near-part") { kind = "near"; msg = "Bijna! Het hele antwoord is langer."; }
   else if (result === "good" && P.hint && P.mode === "type") { kind = "near"; msg = "Goed, met hint."; }
   else if (result === "good") msg = pick(L.good.concat(["Goed zo!", "Knap!"]));
   else msg = pick(["Helaas", "Net niet", "Oeps"]);

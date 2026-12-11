@@ -224,7 +224,7 @@ function viewKid() {
   const ready = k.goal > 0 && p.points >= k.goal, remaining = Math.max(0, k.goal - p.points);
   const capLeft = settings().dailyCap > 0 ? Math.max(0, settings().dailyCap - (p.day?.d === today() ? p.day.e : 0)) : null;
   const listHtml = lists.length ? lists.map(l => {
-    const lw = expandWords(l.words), total = lw.length, mastered = lw.filter(w => p.words[wkey(w, l.lang)]?.m).length;
+    const lw = expandWords(l.words), total = lw.length, mastered = lw.filter(w => knownFor(p.words[wkey(w, l.lang)], S.sel.dir)).length;
     return `<label><input type="checkbox" id="l-${l.id}" data-act="toggle-list" data-id="${l.id}" ${S.sel.lists.includes(l.id) ? "checked" : ""}><span class="lp-title">${esc(l.title)}</span><span class="meta" aria-label="${mastered} van ${total} gekend"><span class="minibar"><i style="width:${pct(mastered, total)}%"></i></span>${mastered} van ${total} gekend</span><span class="list-check" aria-hidden="true">✓</span></label>`;
   }).join("") : `<div class="card small muted">Er staan nog geen woordjes voor ${esc(L.name)} klaar. Vraag je ouder om je woordenlijst toe te voegen.</div>`;
   const dirs = [["nl2vt", `${vakVlag("nl")} NL → ${vakVlag(S.sel.lang)} ${esc(L.code)}`], ["vt2nl", `${vakVlag(S.sel.lang)} ${esc(L.code)} → ${vakVlag("nl")} NL`], ["mix", "Door elkaar"]];
@@ -232,7 +232,7 @@ function viewKid() {
   const back = !myKid() ? "home" : "";
   const others = S.kids.filter(o => o.id !== k.id);
   const othersHtml = others.length ? `<section class="stack"><div class="label">Zo ver ${others.length > 1 ? "zijn de anderen" : "is " + esc(others[0].name)}</div>${others.map(o => {
-    const q = prog(o.id), known = Object.values(q.words || {}).filter(w => w.m).length, td = q.day?.d === today() ? q.day.e : 0;
+    const q = prog(o.id), known = Object.values(q.words || {}).filter(knownAny).length, td = q.day?.d === today() ? q.day.e : 0;
     return `<div class="card others" ${kidStyle(o)}><div class="row between">${`<div class="row row-md">${avatarHtml(o, 32)}<b>${esc(o.name)}</b></div>`}<span class="small"><span class="num">${q.points}</span><span class="muted"> / ${o.goal}</span></span></div>
       <div class="bar"><i style="width:${pct(q.points, o.goal)}%"></i></div>
       <div class="small muted">${known} ${known === 1 ? "woord" : "woorden"} gekend · vandaag ${td} punten</div></div>`;
