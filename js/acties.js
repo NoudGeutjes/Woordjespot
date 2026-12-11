@@ -56,6 +56,10 @@ $app.addEventListener("click", async e => {
     case "key": { const i = document.getElementById("ans"); if (i) { const s = i.selectionStart ?? i.value.length; i.value = i.value.slice(0, s) + el.dataset.c + i.value.slice(i.selectionEnd ?? s); i.focus(); i.setSelectionRange(s + el.dataset.c.length, s + el.dataset.c.length); } break; }
     case "hint": { const v = document.getElementById("ans")?.value; S.practice.hint = true; render(); const j = document.getElementById("ans"); if (j) { j.value = v || ""; j.focus(); } break; }
     case "next": next(); break;
+    case "speak": {   // v66: woord laten uitspreken; na een goed antwoord niet meteen doorgaan
+      const P = S.practice; if (!P) break;
+      clearTimeout(P.t); speak(cur().q.w.vt, P.lang);
+      const a = document.getElementById("ans"); if (a && !a.disabled) a.focus(); break; }
     case "claim-kid": claimKid(); break;
     case "claim-team": claimTeam(); break;
     case "open-parent": S.view = "parent"; render(); scrollTo(0, 0); break;

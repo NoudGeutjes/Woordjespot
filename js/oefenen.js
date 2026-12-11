@@ -7,16 +7,24 @@
 const wkey = (w, lang) => (lang || "") + ":" + String(w.vt || "").trim().toLowerCase();
 // v66: "gekend" per richting en niet meer voor altijd. Per woord: s/m/d = reeks, gekend en laatste goede dag voor
 // NL → vreemde taal; sr/mr/dr hetzelfde voor vreemde taal → NL. Oude gegevens (alleen m, zonder datum) tellen als
-// NL → vreemde taal en blijven gekend tot het woord weer langskomt. Na KNOWN_DAYS dagen zonder goed antwoord is
-// een woord niet meer gekend: dan komt het vaker terug en levert het weer volle punten op; één keer goed = weer gekend.
-const KNOWN_DAYS = 21;
+// NL → vreemde taal en blijven gekend tot het woord weer langskomt.
+// v67: herhalen na een paar dagen (spaced repetition). Een gekend woord dat REVIEW_DAYS[stap] dagen niet goed is
+// beantwoord, is weer aan de beurt ("herhalen", isDue): het komt dan vaker terug en levert volle punten op.
+// Goed bij de herhaling = weer gekend en de volgende stap (3, 7, 14, 30, daarna steeds 60 dagen); fout = niet meer
+// gekend en stap 0. De stap staat in r (NL → vreemde taal) en rr (vreemde taal → NL). Elk goed antwoord zet de datum
+// op vandaag. Alles in progress.data.words (jsonb), dus geen databasewijziging nodig.
+const REVIEW_DAYS = [3, 7, 14, 30, 60];
 const daysSince = d => d ? Math.round((Date.parse(today()) - Date.parse(d)) / 864e5) : 0;
-const dirKeys = dir => dir === "vt2nl" ? { s: "sr", m: "mr", d: "dr" } : { s: "s", m: "m", d: "d" };
+const dirKeys = dir => dir === "vt2nl" ? { s: "sr", m: "mr", d: "dr", r: "rr" } : { s: "s", m: "m", d: "d", r: "r" };
+const reviewDays = (st, dir) => REVIEW_DAYS[Math.min(Math.max(0, st?.[dirKeys(dir).r] || 0), REVIEW_DAYS.length - 1)];
 function isKnown(st, dir) {
   if (!st) return false;
   const k = dirKeys(dir);
-  return !!st[k.m] && daysSince(st[k.d]) <= KNOWN_DAYS;
+  return !!st[k.m] && daysSince(st[k.d]) < reviewDays(st, dir);
 }
+// Gekend, maar weer aan de beurt om te herhalen
+const isDue = (st, dir) => !!st?.[dirKeys(dir).m] && !isKnown(st, dir);
+const dueFor = (st, dir) => dir === "mix" ? isDue(st, "nl2vt") || isDue(st, "vt2nl") : isDue(st, dir || "nl2vt");
 // Gekend voor de gekozen richting; bij "door elkaar" in beide richtingen
 const knownFor = (st, dir) => dir === "mix" ? isKnown(st, "nl2vt") && isKnown(st, "vt2nl") : isKnown(st, dir || "nl2vt");
 const knownAny = st => isKnown(st, "nl2vt") || isKnown(st, "vt2nl");
@@ -45,6 +53,25 @@ function splitWord(w) {
   if (a.length < 2 || a.length !== b.length || a.length > 12) return [w];
   return a.map((x, i) => ({ nl: x.trim(), vt: b[i].trim() }));
 }
+/* v67: woord laten uitspreken met de ingebouwde spraak van de telefoon (Web Speech API, gratis, geen server). */
+const canSpeak = lang => !!(LANGS[lang]?.say && typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined");
+// "danser (elle danse)" → "danser"; "vert / verte" en "to attend; to join" → met een korte pauze ertussen
+const speakText = s => String(s || "").replace(/\([^)]*\)/g, " ").split(/\s*[;\/]\s*/).map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean).join(", ");
+function speak(text, lang) {
+  if (!canSpeak(lang)) return false;
+  const L = LANGS[lang], want = L.say.toLowerCase(), voices = speechSynthesis.getVoices() || [];
+  const vl = v => String(v.lang || "").replace("_", "-").toLowerCase();
+  const mine = voices.filter(v => vl(v).startsWith(want.slice(0, 2)));
+  if (voices.length && !mine.length) { toast(`Deze telefoon heeft geen stem voor het ${L.name}. Die kun je toevoegen bij de spraakinstellingen van de telefoon.`); return false; }
+  const voice = mine.find(v => vl(v) === want && v.localService) || mine.find(v => vl(v) === want) || mine[0];
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(speakText(text));
+  u.lang = L.say; if (voice) u.voice = voice; u.rate = .9;
+  speechSynthesis.speak(u);
+  return true;
+}
+// Sommige browsers laden de stemmen pas later
+try { speechSynthesis.getVoices(); } catch (e) {}
 const expandWords = ws => (ws || []).filter(w => w.nl && w.vt).flatMap(splitWord);
 // v66: een komma is geen "of" meer: bij "ja, graag" moet je "ja, graag" (of "ja graag") typen.
 // Alleen een deel typen ("ja") is "bijna goed" (near-part). Meerdere betekenissen scheid je met ; of /.
@@ -93,7 +120,7 @@ function startPractice(opt) {
   if (!queue.length) { toast("Deze lijst heeft nog geen woorden"); return; }
   let mode = opt?.mode || S.sel.mode;
   if (mode === "mc" && all.length < 4) { mode = "type"; toast("Te weinig woorden om te kiezen, we gaan typen"); }
-  S.practice = { lang: opt?.lang || S.sel.lang, mode, all, queue, n: queue.length, retry: [], firstGood: 0, fixed: 0, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now(),
+  S.practice = { lang: opt?.lang || S.sel.lang, mode, all, queue, n: queue.length, retry: [], firstGood: 0, fixed: 0, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now(), reviewed: 0,
     log: {}, tricky: !!opt?.tricky };
   prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
 }
@@ -137,13 +164,16 @@ function award(result) {
     st[k.s] = (st[k.s] || 0) + 1; st.c++;
     const expired = !!st[k.m] && !wasKnown;
     st[k.d] = today();
-    if (expired) notes.push("Weer opgefrist: dit woord ken je nog!");
+    if (expired) {   // v67: herhaling goed = volgende stap
+      st[k.r] = Math.min((st[k.r] || 0) + 1, REVIEW_DAYS.length - 1); P.reviewed++;
+      notes.push(`🔁 Nog steeds gekend! Over ${REVIEW_DAYS[st[k.r]]} dagen komt dit woord terug.`);
+    }
     else if (st[k.s] >= 3 && !st[k.m]) {
-      st[k.m] = true; P.mastered++;
+      st[k.m] = true; st[k.r] = 0; P.mastered++;
       if (st.w > 0 && !st.b) { st.b = true; delta += 15; notes.push("Comeback-bonus +15: dit woord ken je nu!"); }
       else notes.push("Dit woord ken je nu!");
     }
-  } else { P.streak = 0; P.bad++; st[k.s] = 0; st.w++; st[k.m] = false; }
+  } else { P.streak = 0; P.bad++; st[k.s] = 0; st.w++; st[k.m] = false; st[k.r] = 0; }
   if (p.day?.d !== today()) p.day = { d: today(), e: 0 };
   const dayBefore = p.day.e;
   if (settings().dailyCap > 0) {
@@ -188,7 +218,7 @@ function answer(result, given) {
   render();
   // Kiezen en Typen: na een goed antwoord vanzelf door (Kiezen 1,1 s; Typen of met de reeksmelding 🔥 X op rij 1,6 s, zodat je die nog leest).
   // Bijna goed, fout en andere meldingen (gekend, comeback, dagmaximum) wachten op een tik.
-  const onlyStreak = r.notes.every(n => n.startsWith("🔥"));
+  const onlyStreak = r.notes.every(n => n.startsWith("🔥") || n.startsWith("🔁"));
   if (kind === "good" && onlyStreak && (P.mode === "mc" || P.mode === "type")) { clearTimeout(P.t); P.t = setTimeout(() => { if (S.practice === P && P.state === "answered") next(); }, P.mode === "mc" && !r.notes.length ? 1100 : 1600); }
   else document.querySelector('[data-act="next"]')?.focus();
 }
@@ -232,6 +262,10 @@ function focusAnswer() { document.getElementById("ans")?.focus(); }
 function viewPractice() {
   const P = S.practice, k = kidById(S.kidId), L = LANGS[P.lang] || LANGS.en, { q, prompt, answer: ans } = cur();
   const toLang = q.dir === "nl2vt" ? L.name : "Nederlands";
+  const review = P.mode !== "flash" && P.state === "ask" && !q.again && isDue(prog(S.kidId).words[wkey(q.w, P.lang)], q.dir);
+  // 🔊 Luister: alleen als het woord in de vreemde taal in beeld staat (dus niet vóór het antwoord bij NL → vreemde taal)
+  const sayBtn = canSpeak(P.lang) && (q.dir === "vt2nl" || P.state === "answered" || P.flipped)
+    ? `<button type="button" class="btn-ghost btn-sm speak-btn" data-act="speak" aria-label="Luister hoe je ${esc(q.w.vt)} uitspreekt">🔊 Luister</button>` : "";
   let body = "";
   if (P.mode === "flash") {
     const back = `<div class="flip pop"><div><div class="muted small">${esc(prompt)}</div><div class="qword">${esc(ans)}</div></div></div>`;
@@ -262,7 +296,8 @@ function viewPractice() {
     <div class="qcard">
       ${q.again ? `<div class="again small">🔁 Nog een keer: deze ging net fout</div>` : ""}
       <div class="label">${vakVlag(q.dir === "nl2vt" ? P.lang : "nl")} ${P.mode === "flash" ? "Weet je het?" : `Vertaal naar het ${esc(toLang)}`}</div>
-      ${body}${fb}
+      ${review ? `<div class="again small review-note">🔁 Herhaling: deze kende je al. Weet je hem nog?</div>` : ""}
+      ${body}${sayBtn}${fb}
       ${P.state === "answered" ? `<button class="btn-primary btn-block" data-act="next">${retryNext(P) ? "Nog even de foute woorden" : P.i + 1 >= P.queue.length ? "Klaar!" : "Volgende"}</button>` : ""}
     </div>
   </div>`;
@@ -275,7 +310,7 @@ function viewDone() {
     <div class="done-heading"><span class="done-star" aria-hidden="true">✦</span><h1>${title}</h1><p>Weer een ronde voor je pot.</p></div>
     <div class="card stack done-card"><p class="label">Punten deze ronde</p><div><span class="num bigpts done-pts">${P.pts > 0 ? "+" : ""}${P.pts}</span> <span class="muted">punten</span></div>
       <div class="done-stats"><div><b class="num">${P.firstGood}/${P.n}</b><span>meteen goed</span></div><div><b class="num">${P.fixed}</b><span>bij herhaling goed</span></div></div>
-      ${P.best >= 3 ? `<p class="small">🔥 Langste reeks: ${P.best} goed op rij</p>` : ""}${P.mastered ? `<p class="small">${P.mastered} ${P.mastered === 1 ? "woord" : "woorden"} nu gekend</p>` : ""}
+      ${P.best >= 3 ? `<p class="small">🔥 Langste reeks: ${P.best} goed op rij</p>` : ""}${P.mastered ? `<p class="small">${P.mastered} ${P.mastered === 1 ? "woord" : "woorden"} nu gekend</p>` : ""}${P.reviewed ? `<p class="small">🔁 ${P.reviewed} ${P.reviewed === 1 ? "woord" : "woorden"} herhaald en nog steeds gekend</p>` : ""}
     </div>
     ${trickyHtml(P)}
     <section class="card done-pot"><div aria-hidden="true">${playfulJar(k.goal > 0 ? p.points/k.goal : 0)}</div><div class="stack"><span class="label">Jouw pot</span><h2>${p.points} punten</h2>${k.goal > 0 ? `<div class="bar"><i style="width:${pct(p.points,k.goal)}%"></i></div><p class="small">${remaining ? `Nog ${remaining} punten tot ${esc(k.prize || "je beloning")}` : "Je pot is vol! Claim je prijs."}</p>` : '<p class="small">Je ouder kan een spaardoel instellen.</p>'}</div></section>

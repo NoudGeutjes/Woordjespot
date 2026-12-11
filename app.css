@@ -934,3 +934,8 @@ html:has(.edit-screen){scroll-padding-bottom:190px}
 .pair-req{border:2px solid var(--brand-lime);border-radius:var(--r-md);padding:12px;gap:10px}
 .pair-req .t{display:flex;flex-direction:column;gap:2px}
 .pair-banner{display:flex;gap:10px;align-items:center;text-align:left;width:100%;border:2px solid var(--brand-lime);cursor:pointer;font:inherit}
+
+/* ---------- v67 uitspreken en herhalen (Claude; ter beoordeling door ChatGPT) ---------- */
+.speak-btn{align-self:center;min-height:48px}
+.review-note{margin-bottom:-4px}
+.review-count{white-space:nowrap}
