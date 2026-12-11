@@ -41,7 +41,7 @@ function viewAuthCode() {
       <div class="field"><label class="label" for="email">E-mailadres</label><input id="email" type="email" autocomplete="email" inputmode="email" required value="${esc(S.otpLast || "")}"></div>
       ${S.authMsg ? `<p class="err" role="alert">${esc(S.authMsg)}</p>` : ""}
       <button class="btn-primary btn-block" type="submit" ${dis}>${S.busy ? "Even geduld…" : "Stuur mij een code"}</button>`
-    : `<p>We hebben een code gestuurd naar <b>${esc(o.email)}</b>. Vul hem hier in, of tik op de knop in de mail.</p>
+    : `<p>We hebben een code gestuurd naar <b>${esc(o.email)}</b>. Vul hem hier in.</p>
       <div class="field"><label class="label" for="otp">Code uit de mail</label><input id="otp" class="pin code-in" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder="123456" required></div>
       ${S.authMsg ? `<p class="err" role="alert">${esc(S.authMsg)}</p>` : ""}
       <button class="btn-primary btn-block" type="submit" ${dis}>${S.busy ? "Even geduld…" : "Inloggen"}</button>
@@ -129,7 +129,7 @@ async function pairScanStart() {
       const bd = new BarcodeDetector({ formats: ["qr_code"] });
       detect = async () => (await bd.detect(video))[0]?.rawValue;
     } else {
-      if (typeof jsQR === "undefined") await loadScript("vendor/jsqr.js?v=64");
+      if (typeof jsQR === "undefined") await loadScript("vendor/jsqr.js?v=65");
       const c = document.createElement("canvas"), ctx = c.getContext("2d", { willReadFrequently: true });
       detect = async () => {
         const w = video.videoWidth, h = video.videoHeight; if (!w || !h) return null;
