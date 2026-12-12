@@ -49,6 +49,12 @@ $app.addEventListener("click", async e => {
       startAndRememberPractice(); break; }
     case "practice-tricky": startTricky(); break;   // bundel 2: rondje met alleen de lastige woorden
     case "quit": try { speechSynthesis.cancel(); } catch (e) {} S.view = "kid"; S.practice = null; render(); break;
+    case "toets-skip": answer("bad", ""); break;   // v69: toets, woord overslaan = fout
+    case "toets-quit": {   // v69: toets stoppen pas na bevestigen (punten die al verdiend zijn blijven)
+      if (!S.practice?.answers?.length) { S.view = "kid"; S.practice = null; render(); break; }
+      S.modal = { type: "confirm", title: "Toets stoppen?", ok: "Stoppen", text: "Je krijgt dan geen cijfer. Punten die je al verdiend hebt, blijven in je pot.",
+        onOk: () => { S.view = "kid"; S.practice = null; render(); } };
+      render(); break; }
     case "say-toggle": {   // v68: uitspraak vanzelf aan/uit (per toestel)
       const on = !sayOn(); setSay(on); toast(on ? "🔊 Uitspraak aan: na je antwoord hoor je het woord" : "🔇 Uitspraak uit");
       const a = document.getElementById("ans"), v = a?.value; render(); const b = document.getElementById("ans"); if (b && a) { b.value = v || ""; if (!b.disabled) b.focus(); } break; }

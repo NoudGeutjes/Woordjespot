@@ -17,8 +17,14 @@ const REVIEW_DAYS = [3, 7, 14, 30, 60];
 const daysSince = d => d ? Math.round((Date.parse(today()) - Date.parse(d)) / 864e5) : 0;
 const dirKeys = dir => dir === "vt2nl" ? { s: "sr", m: "mr", d: "dr", r: "rr" } : { s: "s", m: "m", d: "d", r: "r" };
 const reviewDays = (st, dir) => REVIEW_DAYS[Math.min(Math.max(0, st?.[dirKeys(dir).r] || 0), REVIEW_DAYS.length - 1)];
+// v70: een woord dat al gekend was vóór v66 (m zonder datum en nooit in de andere richting geoefend) gold toen voor
+// beide richtingen; het telt dus ook als gekend voor vreemde taal → NL (en bij "door elkaar"). Bij het eerstvolgende
+// antwoord wordt dat vastgelegd in mr (upgradeLegacy), zodat het niet verloren gaat als d een datum krijgt.
+const legacyKnown = st => !!st?.m && !st.d && st.mr === undefined && st.sr === undefined;
+function upgradeLegacy(st) { if (legacyKnown(st)) st.mr = true; }
 function isKnown(st, dir) {
   if (!st) return false;
+  if (dir === "vt2nl" && legacyKnown(st)) return true;
   const k = dirKeys(dir);
   return !!st[k.m] && daysSince(st[k.d]) < reviewDays(st, dir);
 }
@@ -113,6 +119,8 @@ function buildQueue(kid) {
   for (const id of S.sel.lists) for (const w of expandWords(S.lists[id]?.words)) words.push(w);
   const uniq = [...new Map(words.map(w => [norm(w.vt) + "|" + norm(w.nl), w])).values()];
   const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: knownFor(st, S.sel.dir) ? 1 : 3 + (st.w || 0) * 2 + Math.min(4, st.fl || 0) }; });
+  // v69: Toets = alle woorden van de gekozen lijsten, in willekeurige volgorde
+  if (S.sel.mode === "toets") return { all: uniq, queue: shuffle(uniq).map(w => ({ w, dir: S.sel.dir === "mix" ? pick(["nl2vt", "vt2nl"]) : S.sel.dir })) };
   const n = Math.min(10, pool.length), out = [];
   while (out.length < n && pool.length) {
     const sum = pool.reduce((s, x) => s + x.weight, 0); let r = Math.random() * sum, i = 0;
@@ -129,7 +137,7 @@ function startPractice(opt) {
   let mode = opt?.mode || S.sel.mode;
   if (mode === "mc" && all.length < 4) { mode = "type"; toast("Te weinig woorden om te kiezen, we gaan typen"); }
   S.practice = { lang: opt?.lang || S.sel.lang, mode, all, queue, n: queue.length, retry: [], firstGood: 0, fixed: 0, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now(), reviewed: 0,
-    log: {}, tricky: !!opt?.tricky };
+    log: {}, tricky: !!opt?.tricky, answers: [] };
   prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
 }
 function cur() { const P = S.practice, q = P.queue[P.i]; return { q, prompt: q.dir === "nl2vt" ? q.w.nl : q.w.vt, answer: q.dir === "nl2vt" ? q.w.vt : q.w.nl }; }
@@ -151,12 +159,25 @@ function prepQ() {
   }
 }
 const BASE = { flash: { good: 2, bad: 0 }, mc: { good: 5, bad: -1 }, type: { good: 10, near: 6, bad: -2 } };
+BASE.toets = BASE.type;   // v69: Toets telt punten (en reeks, bonussen, gekend) als Typen
+/* v69: Toets. Alle woorden van de gekozen lijsten typen, zonder hint, uitspraak of tussentijds nakijken;
+   pas op het eindscherm het cijfer en welke woorden goed en fout waren. Alleen helemaal goed telt voor het cijfer
+   (bijna goed, zoals een accent of lidwoord vergeten, is in de toets fout; punten krijg je er wel voor, net als bij Typen).
+   Cijfer zoals op school: 70% goed = 6,0 (cesuur), 0% = 1,0 en 100% = 10,0, daartussen recht evenredig. */
+const TOETS_CESUUR = 0.7;
+function toetsCijfer(good, n) {
+  const s = n > 0 ? good / n : 0;
+  const c = s < TOETS_CESUUR ? 1 + 5 * s / TOETS_CESUUR : 6 + 4 * (s - TOETS_CESUUR) / (1 - TOETS_CESUUR);
+  return Math.round(Math.min(10, Math.max(1, c)) * 10) / 10;
+}
+const cijferTekst = c => c.toFixed(1).replace(".", ",");
 // Oefentijd: de tijd sinds het vorige antwoord (of de start), hooguit 90 seconden per antwoord,
 // zodat een telefoon die openstaat terwijl het kind iets anders doet niet meetelt.
 const MAX_SECS = 90;
 function award(result) {
   const P = S.practice, kid = S.kidId, p = prog(kid), { q } = cur();
   const key = wkey(q.w, P.lang), st = (p.words[key] ||= { s: 0, c: 0, w: 0 });
+  upgradeLegacy(st);
   const ok = result !== "bad", k = dirKeys(q.dir), wasKnown = isKnown(st, q.dir);
   // Flitsen kijkt het kind zelf na: telt niet mee voor de reeks, de bonussen of "gekend"
   const flash = P.mode === "flash";
@@ -211,6 +232,7 @@ function award(result) {
 }
 function answer(result, given) {
   const P = S.practice; if (P.state !== "ask") return;
+  if (P.mode === "toets") { toetsAnswer(result, given); return; }
   const L = LANGS[P.lang] || LANGS.en;
   let kind = result, msg;
   if (result === "near-accent") { kind = "near"; msg = "Bijna! Let op de accenten of de ß."; }
@@ -243,6 +265,18 @@ function answer(result, given) {
   }
   else document.querySelector('[data-act="next"]')?.focus();
 }
+// v69: antwoord in de toets: punten en voortgang zoals bij Typen, maar geen melding en meteen de volgende vraag
+function toetsAnswer(result, given) {
+  const P = S.practice, { q, answer: ans } = cur();
+  const kind = result === "good" ? "good" : result.startsWith("near") ? "near" : "bad";
+  award(kind);
+  P.answers.push({ w: q.w, dir: q.dir, given: given || "", kind, answer: ans });
+  const lk = q.dir + "|" + norm(q.w.vt) + "|" + norm(q.w.nl);
+  P.log[lk] = { w: q.w, dir: q.dir, bad: kind === "good" ? 0 : 1, last: kind === "good", order: Object.keys(P.log).length };
+  if (kind === "good") P.firstGood++;
+  P.state = "answered";
+  next();
+}
 /* Foute woorden herhalen (sinds versie 28): een woord dat fout gaat (of "Wist ik nog niet" bij Flitsen)
    komt aan het eind van het rondje nog een keer terug, in dezelfde richting. Gaat het dan weer fout,
    dan nog één keer: hooguit RETRY_MAX keer extra per woord, zodat een rondje nooit eindeloos doorgaat.
@@ -261,7 +295,7 @@ const retryNext = P => P.i + 1 >= P.queue.length && P.retry.length > 0;
 function next() {
   const P = S.practice; clearTimeout(P.t);
   if (retryNext(P)) { P.queue.push(...shuffle(P.retry)); P.retry = []; }
-  if (P.i + 1 >= P.queue.length) { S.view = "done"; render(); celebrate(P.firstGood >= P.n * 0.7 ? 140 : 60); pushDone(P); return; }
+  if (P.i + 1 >= P.queue.length) { S.view = "done"; render(); scrollTo(0, 0); celebrate(P.firstGood >= P.n * 0.7 ? 140 : 60); pushDone(P); return; }
   P.i++; prepQ(); render(); focusAnswer();
 }
 // Lastige woorden van dit rondje: minstens één keer fout (of "Wist ik nog niet" bij Flitsen), in de volgorde waarin ze kwamen.
@@ -271,7 +305,7 @@ function trickyWords(P) { return Object.values(P.log || {}).filter(e => e.bad > 
 function startTricky() {
   const P = S.practice; if (!P || S.view !== "done") return;
   const t = trickyWords(P); if (!t.length) return;
-  startPractice({ all: P.all, queue: t.map(x => ({ w: x.w, dir: x.dir })), mode: P.mode, lang: P.lang, tricky: true });
+  startPractice({ all: P.all, queue: t.map(x => ({ w: x.w, dir: x.dir })), mode: P.mode === "toets" ? "type" : P.mode, lang: P.lang, tricky: true });
 }
 function hintText(ans) {
   const first = String(ans).split(/\s*[\/;]\s*/)[0].trim();
@@ -282,6 +316,7 @@ function focusAnswer() { document.getElementById("ans")?.focus(); }
 
 function viewPractice() {
   const P = S.practice, k = kidById(S.kidId), L = LANGS[P.lang] || LANGS.en, { q, prompt, answer: ans } = cur();
+  if (P.mode === "toets") return viewToets();
   const toLang = q.dir === "nl2vt" ? L.name : "Nederlands";
   const review = P.mode !== "flash" && P.state === "ask" && !q.again && isDue(prog(S.kidId).words[wkey(q.w, P.lang)], q.dir);
   // 🔊 Luister: alleen als het woord in de vreemde taal in beeld staat (dus niet vóór het antwoord bij NL → vreemde taal)
@@ -323,7 +358,47 @@ function viewPractice() {
     </div>
   </div>`;
 }
+// v69: toetsscherm: alleen de vraag, typen en door. Geen punten, reeks, hint of uitspraak in beeld (dat zou verklappen of het goed was).
+function viewToets() {
+  const P = S.practice, k = kidById(S.kidId), L = LANGS[P.lang] || LANGS.en, { q, prompt } = cur();
+  const toLang = q.dir === "nl2vt" ? L.name : "Nederlands", keys = q.dir === "nl2vt" ? L.keys : [];
+  const last = P.i + 1 >= P.queue.length;
+  return `<div ${kidStyle(k)} class="stack-lg practice-screen toets-screen">
+    <header class="practice-heading"><button class="btn-ghost btn-sm" data-act="toets-quit" aria-label="Stoppen met de toets">✕</button><h1>Toets</h1><span class="kid-top-spacer" aria-hidden="true"></span></header>
+    <div class="ptop practice-progress"><div class="bar" role="progressbar" aria-label="Voortgang van de toets" aria-valuemin="0" aria-valuemax="${P.queue.length}" aria-valuenow="${P.i}"><i style="width:${pct(P.i, P.queue.length)}%"></i></div><span class="num small">${P.i + 1} / ${P.queue.length}</span></div>
+    <div class="qcard">
+      <div class="label">${vakVlag(q.dir === "nl2vt" ? P.lang : "nl")} Vertaal naar het ${esc(toLang)}</div>
+      <div class="qword">${esc(prompt)}</div>
+      <form data-form="type" class="stack" autocomplete="off">
+        <input id="ans" aria-label="Jouw vertaling" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Typ in het ${esc(toLang)}">
+        ${keys.length ? `<div class="keys">${keys.map(c => `<button type="button" data-act="key" data-c="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
+        <div class="hintrow"><button type="button" class="btn-ghost" data-act="toets-skip">Weet ik niet</button><button class="btn-primary" type="submit">${last ? "Inleveren" : "Volgende"}</button></div>
+      </form>
+      <p class="small muted">Je ziet pas aan het eind wat goed en fout was, en je cijfer.</p>
+    </div>
+  </div>`;
+}
+// v69: eindscherm van de toets: cijfer, punten en per woord goed of fout
+function viewToetsDone() {
+  const P = S.practice, k = kidById(S.kidId), p = prog(k.id);
+  const n = P.answers.length, good = P.answers.filter(a => a.kind === "good").length, c = toetsCijfer(good, n);
+  const wrong = P.answers.filter(a => a.kind !== "good"), right = P.answers.filter(a => a.kind === "good");
+  const title = good === n ? "Foutloos!" : c >= 5.5 ? "Voldoende!" : "Nog even oefenen";
+  const from = a => a.dir === "nl2vt" ? a.w.nl : a.w.vt;
+  const item = a => `<li class="tricky-item toets-${a.kind}"><span class="tricky-q">${esc(from(a))}</span><span class="tricky-a"><span class="tricky-arrow" aria-hidden="true">→ </span>${esc(a.answer)}</span>${a.kind === "good" ? "" : `<span class="tricky-st small">${a.given ? `Jij: <s>${esc(a.given)}</s>` : "Niet ingevuld"}${a.kind === "near" ? " · bijna goed, telt in de toets als fout" : ""}</span>`}</li>`;
+  return `<div ${kidStyle(k)} class="stack-lg done-screen toets-done">${visualTopBar("", "kid")}
+    <div class="done-heading"><span class="done-star" aria-hidden="true">✦</span><h1>${title}</h1><p>Toets van ${n} ${n === 1 ? "woord" : "woorden"}</p></div>
+    <div class="card stack done-card"><p class="label">Jouw cijfer</p><div><span class="num bigpts done-pts toets-cijfer ${c >= 5.5 ? "is-pass" : "is-fail"}">${cijferTekst(c)}</span></div>
+      <div class="done-stats"><div><b class="num">${good}/${n}</b><span>goed (${pct(good, n)}%)</span></div><div><b class="num">${P.pts > 0 ? "+" : ""}${P.pts}</b><span>punten voor je pot</span></div></div>
+      <p class="small">70% goed is een 6.</p>
+    </div>
+    ${wrong.length ? `<section class="card stack tricky-card"><h2>Fout (${wrong.length})</h2><ul class="tricky-list">${wrong.map(item).join("")}</ul></section>` : ""}
+    ${right.length ? `<section class="card stack tricky-card"><h2>Goed (${right.length})</h2>${right.length > 5 && wrong.length ? `<details class="tricky-more"><summary>Bekijk de ${right.length} goede woorden</summary><ul class="tricky-list">${right.map(item).join("")}</ul></details>` : `<ul class="tricky-list">${right.map(item).join("")}</ul>`}</section>` : ""}
+    <div class="stack done-actions">${wrong.length ? `<button class="btn-primary btn-block btn-lg" data-act="practice-tricky">Oefen de foute woorden <span aria-hidden="true">→</span></button><button class="btn-block done-again" data-act="start">Nog een toets</button>` : `<button class="btn-primary btn-block btn-lg" data-act="start">Nog een toets <span aria-hidden="true">→</span></button>`}<button class="btn-ghost btn-block" data-act="kid">Terug naar mijn pot</button></div>
+  </div>`;
+}
 function viewDone() {
+  if (S.practice?.mode === "toets") return viewToetsDone();
   const P = S.practice, k = kidById(S.kidId), p = prog(k.id);
   const remaining = Math.max(0, k.goal - p.points), score = P.firstGood / P.n, tricky = trickyWords(P);
   const title = score === 1 ? "Foutloos!" : score >= .7 ? "Goed gedaan!" : "Lekker geoefend!";

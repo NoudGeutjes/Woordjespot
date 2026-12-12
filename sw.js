@@ -1,8 +1,8 @@
 /* Woordjespot service worker: app werkt als 'echte' app op het beginscherm.
    Altijd eerst het netwerk (zodat updates direct binnenkomen), cache alleen als reserve.
    Sinds v56 ook meldingen (Web Push): tonen en bij een tik de app openen. */
-const CACHE = "woordjespot-v68";
-const SHELL = ["./", "index.html", "app.css?v=68", "js/basis.js?v=68", "js/uitleg.js?v=68", "js/schermen.js?v=68", "js/oefenen.js?v=68", "js/beheer.js?v=68", "js/lijstopslag.js?v=68", "js/meldingen.js?v=68", "js/koppelen.js?v=68", "js/acties.js?v=68", "app.js?v=68", "vendor/supabase.js", "vendor/qrcode.js?v=68", "manifest.webmanifest", "icons/icon-192.png", "icons/logo.png", "icons/logo-klein.png", "icons/taalpatroon.svg"];
+const CACHE = "woordjespot-v70";
+const SHELL = ["./", "index.html", "app.css?v=70", "js/basis.js?v=70", "js/uitleg.js?v=70", "js/schermen.js?v=70", "js/oefenen.js?v=70", "js/beheer.js?v=70", "js/lijstopslag.js?v=70", "js/meldingen.js?v=70", "js/koppelen.js?v=70", "js/acties.js?v=70", "app.js?v=70", "vendor/supabase.js", "vendor/qrcode.js?v=70", "manifest.webmanifest", "icons/icon-192.png", "icons/logo.png", "icons/logo-klein.png", "icons/taalpatroon.svg"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", e => {

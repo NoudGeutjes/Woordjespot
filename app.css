@@ -940,3 +940,11 @@ html:has(.edit-screen){scroll-padding-bottom:190px}
 .review-note{margin-bottom:-4px}
 .review-count{white-space:nowrap}
 /* v68 */ .practice-heading .say-toggle{font-size:1.25rem}
+
+/* v69: Toets (functionele basisopmaak door Claude; ter visuele beoordeling door ChatGPT) */
+.toets-screen .practice-heading .kid-top-spacer{width:48px}
+.done-screen .toets-cijfer{font-size:4.2rem;line-height:1}
+.done-screen .toets-cijfer.is-fail{color:#ffb4b4}
+.toets-done .tricky-item.toets-good{background:#e3f1e7}
+.toets-done .tricky-item.toets-bad,.toets-done .tricky-item.toets-near{background:#f6e6e6}
+.toets-done .tricky-st s{text-decoration-thickness:2px}

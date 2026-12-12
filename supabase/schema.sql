@@ -1418,9 +1418,15 @@ begin
   insert into public.push_done(kid_id, at) values (p_kid, now()) on conflict (kid_id) do update set at = now();
   vak := case p_lang when 'en' then 'Engels' when 'fr' then 'Frans' when 'de' then 'Duits' when 'es' then 'Spaans'
                      when 'la' then 'Latijn' when 'gr' then 'Grieks' when 'nl' then 'Nederlands' else null end;
-  mode := case p_mode when 'flash' then 'Flitsen' when 'mc' then 'Kiezen' when 'type' then 'Typen' else null end;
+  mode := case p_mode when 'flash' then 'Flitsen' when 'mc' then 'Kiezen' when 'type' then 'Typen' when 'toets' then 'Toets' else null end;
+  -- v69: bij een toets het cijfer erbij (70% goed = 6, zelfde berekening als toetsCijfer in js/oefenen.js)
+  if p_mode = 'toets' and coalesce(p_n, 0) > 0 then
+    mode := mode || ' · cijfer ' || replace(to_char(round(least(10, greatest(1,
+      case when least(greatest(p_good, 0), p_n)::numeric / p_n < 0.7 then 1 + 5 * (least(greatest(p_good, 0), p_n)::numeric / p_n) / 0.7
+           else 6 + 4 * (least(greatest(p_good, 0), p_n)::numeric / p_n - 0.7) / 0.3 end)), 1), 'FM90.0'), '.', ',');
+  end if;
   body := concat_ws(' · ', vak, mode,
-    least(greatest(coalesce(p_good, 0), 0), 500) || ' van ' || least(greatest(coalesce(p_n, 0), 0), 500) || ' meteen goed',
+    least(greatest(coalesce(p_good, 0), 0), 500) || ' van ' || least(greatest(coalesce(p_n, 0), 0), 500) || case when p_mode = 'toets' then ' goed' else ' meteen goed' end,
     case when coalesce(p_pts, 0) >= 0 then '+' else '' end || least(greatest(coalesce(p_pts, 0), -1000), 10000) || ' punten');
   perform public.push_family(fid, 'done', '✅ ' || k.name || ' is klaar met oefenen', body, array[p_kid], 'done-' || p_kid);
 exception when others then null;
