@@ -119,8 +119,8 @@ function buildQueue(kid) {
   for (const id of S.sel.lists) for (const w of expandWords(S.lists[id]?.words)) words.push(w);
   const uniq = [...new Map(words.map(w => [norm(w.vt) + "|" + norm(w.nl), w])).values()];
   const pool = uniq.map(w => { const st = p.words[wkey(w, lang)] || {}; return { w, weight: knownFor(st, S.sel.dir) ? 1 : 3 + (st.w || 0) * 2 + Math.min(4, st.fl || 0) }; });
-  // v69: Toets = alle woorden van de gekozen lijsten, in willekeurige volgorde
-  if (S.sel.mode === "toets") return { all: uniq, queue: shuffle(uniq).map(w => ({ w, dir: S.sel.dir === "mix" ? pick(["nl2vt", "vt2nl"]) : S.sel.dir })) };
+  // v69: Toets in willekeurige volgorde; sinds v71 hooguit TOETS_MAX (15) willekeurige woorden van de gekozen lijsten
+  if (S.sel.mode === "toets") return { all: uniq, queue: shuffle(uniq).slice(0, TOETS_MAX).map(w => ({ w, dir: S.sel.dir === "mix" ? pick(["nl2vt", "vt2nl"]) : S.sel.dir })) };
   const n = Math.min(10, pool.length), out = [];
   while (out.length < n && pool.length) {
     const sum = pool.reduce((s, x) => s + x.weight, 0); let r = Math.random() * sum, i = 0;
@@ -165,6 +165,7 @@ BASE.toets = BASE.type;   // v69: Toets telt punten (en reeks, bonussen, gekend)
    (bijna goed, zoals een accent of lidwoord vergeten, is in de toets fout; punten krijg je er wel voor, net als bij Typen).
    Cijfer zoals op school: 70% goed = 6,0 (cesuur), 0% = 1,0 en 100% = 10,0, daartussen recht evenredig. */
 const TOETS_CESUUR = 0.7;
+const TOETS_MAX = 15;   // v71: een toets heeft hooguit 15 woorden, elke keer willekeurig gekozen
 function toetsCijfer(good, n) {
   const s = n > 0 ? good / n : 0;
   const c = s < TOETS_CESUUR ? 1 + 5 * s / TOETS_CESUUR : 6 + 4 * (s - TOETS_CESUUR) / (1 - TOETS_CESUUR);

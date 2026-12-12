@@ -229,7 +229,7 @@ function viewKid() {
     return `<label><input type="checkbox" id="l-${l.id}" data-act="toggle-list" data-id="${l.id}" ${S.sel.lists.includes(l.id) ? "checked" : ""}><span class="lp-title">${esc(l.title)}</span><span class="meta" aria-label="${mastered} van ${total} gekend${due ? `, ${due} om te herhalen` : ""}"><span class="minibar"><i style="width:${pct(mastered, total)}%"></i></span>${mastered} van ${total} gekend${due ? `<span class="review-count"> · 🔁 ${due} herhalen</span>` : ""}</span><span class="list-check" aria-hidden="true">✓</span></label>`;
   }).join("") : `<div class="card small muted">Er staan nog geen woordjes voor ${esc(L.name)} klaar. Vraag je ouder om je woordenlijst toe te voegen.</div>`;
   const dirs = [["nl2vt", `${vakVlag("nl")} NL → ${vakVlag(S.sel.lang)} ${esc(L.code)}`], ["vt2nl", `${vakVlag(S.sel.lang)} ${esc(L.code)} → ${vakVlag("nl")} NL`], ["mix", "Door elkaar"]];
-  const modes = [["flash", "Flitsen", "opwarmen", 2], ["mc", "Kiezen", "4 opties", 5], ["type", "Typen", "echt kennen", 10], ["toets", "Toets", "alle woorden, cijfer aan het eind", 10]];
+  const modes = [["flash", "Flitsen", "opwarmen", 2], ["mc", "Kiezen", "4 opties", 5], ["type", "Typen", "echt kennen", 10], ["toets", "Toets", `${TOETS_MAX} woorden, cijfer aan het eind`, 10]];
   const back = !myKid() ? "home" : "";
   const others = S.kids.filter(o => o.id !== k.id);
   const othersHtml = others.length ? `<section class="stack"><div class="label">Zo ver ${others.length > 1 ? "zijn de anderen" : "is " + esc(others[0].name)}</div>${others.map(o => {
@@ -257,7 +257,7 @@ function viewKid() {
       <div class="modes">${modes.map(([m, t, s, pt]) => `<button class="mode" data-act="set-mode" data-v="${m}" aria-pressed="${S.sel.mode === m}"><span class="mode-symbol" aria-hidden="true">${m === "flash" ? "▱ A" : m === "mc" ? "☷" : m === "toets" ? "✎" : "⌨"}</span><span class="mode-copy"><b>${t}</b><span>${s}</span></span><em>${pt} pt</em></button>`).join("")}</div>
       <div class="seg">${dirs.map(([d, t]) => `<button data-act="set-dir" data-v="${d}" aria-pressed="${S.sel.dir === d}">${t}</button>`).join("")}</div>
     </section>
-    <div class="sticky-start"><button class="btn-primary btn-block btn-lg" data-act="start" ${wordCount ? "" : "disabled"}>${S.sel.mode === "toets" ? `Start toets${wordCount ? ` (${wordCount} ${wordCount === 1 ? "woord" : "woorden"})` : ""}` : "Start ronde"}</button></div>
+    <div class="sticky-start"><button class="btn-primary btn-block btn-lg" data-act="start" ${wordCount ? "" : "disabled"}>${S.sel.mode === "toets" ? `Start toets${wordCount ? ` (${Math.min(wordCount, TOETS_MAX)} ${Math.min(wordCount, TOETS_MAX) === 1 ? "woord" : "woorden"})` : ""}` : "Start ronde"}</button></div>
     ${othersHtml}
     ${p.claims?.length ? `<section class="stack"><div class="label">Verdiende prijzen</div><ul class="history small">${p.claims.slice(-5).reverse().map(c => `<li>${esc(c.prize)} <span class="muted">(${esc(c.at)})</span></li>`).join("")}</ul></section>` : ""}
     ${!back ? `<div class="footer small muted"><button class="linkbtn" data-act="ask-logout">Afmelden</button></div>` : ""}
