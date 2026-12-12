@@ -48,7 +48,10 @@ $app.addEventListener("click", async e => {
       }
       startAndRememberPractice(); break; }
     case "practice-tricky": startTricky(); break;   // bundel 2: rondje met alleen de lastige woorden
-    case "quit": S.view = "kid"; S.practice = null; render(); break;
+    case "quit": try { speechSynthesis.cancel(); } catch (e) {} S.view = "kid"; S.practice = null; render(); break;
+    case "say-toggle": {   // v68: uitspraak vanzelf aan/uit (per toestel)
+      const on = !sayOn(); setSay(on); toast(on ? "🔊 Uitspraak aan: na je antwoord hoor je het woord" : "🔇 Uitspraak uit");
+      const a = document.getElementById("ans"), v = a?.value; render(); const b = document.getElementById("ans"); if (b && a) { b.value = v || ""; if (!b.disabled) b.focus(); } break; }
     case "flip": S.practice.flipped = true; render(); break;
     case "flash-yes": answer("good"); break;
     case "flash-no": answer("bad"); break;
@@ -58,7 +61,7 @@ $app.addEventListener("click", async e => {
     case "next": next(); break;
     case "speak": {   // v66: woord laten uitspreken; na een goed antwoord niet meteen doorgaan
       const P = S.practice; if (!P) break;
-      clearTimeout(P.t); speak(cur().q.w.vt, P.lang);
+      clearTimeout(P.t); P.hold = true; speak(cur().q.w.vt, P.lang);
       const a = document.getElementById("ans"); if (a && !a.disabled) a.focus(); break; }
     case "claim-kid": claimKid(); break;
     case "claim-team": claimTeam(); break;

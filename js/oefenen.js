@@ -57,18 +57,26 @@ function splitWord(w) {
 const canSpeak = lang => !!(LANGS[lang]?.say && typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined");
 // "danser (elle danse)" → "danser"; "vert / verte" en "to attend; to join" → met een korte pauze ertussen
 const speakText = s => String(s || "").replace(/\([^)]*\)/g, " ").split(/\s*[;\/]\s*/).map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean).join(", ");
-function speak(text, lang) {
-  if (!canSpeak(lang)) return false;
+// v68: uitspraak vanzelf na elk antwoord, aan/uit per toestel (🔊/🔇 bovenaan het oefenscherm; localStorage wp-say = "0" is uit)
+const SAY_KEY = "wp-say";
+const sayOn = () => { try { return localStorage.getItem(SAY_KEY) !== "0"; } catch (e) { return true; } };
+function setSay(on) {
+  try { localStorage.setItem(SAY_KEY, on ? "1" : "0"); } catch (e) {}
+  if (!on) try { speechSynthesis.cancel(); } catch (e) {}
+}
+// Geeft de uitspraak terug (of null). quiet = geen melding als de telefoon geen stem heeft (bij vanzelf uitspreken).
+function speak(text, lang, quiet) {
+  if (!canSpeak(lang)) return null;
   const L = LANGS[lang], want = L.say.toLowerCase(), voices = speechSynthesis.getVoices() || [];
   const vl = v => String(v.lang || "").replace("_", "-").toLowerCase();
   const mine = voices.filter(v => vl(v).startsWith(want.slice(0, 2)));
-  if (voices.length && !mine.length) { toast(`Deze telefoon heeft geen stem voor het ${L.name}. Die kun je toevoegen bij de spraakinstellingen van de telefoon.`); return false; }
+  if (voices.length && !mine.length) { if (!quiet) toast(`Deze telefoon heeft geen stem voor het ${L.name}. Die kun je toevoegen bij de spraakinstellingen van de telefoon.`); return null; }
   const voice = mine.find(v => vl(v) === want && v.localService) || mine.find(v => vl(v) === want) || mine[0];
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(speakText(text));
   u.lang = L.say; if (voice) u.voice = voice; u.rate = .9;
   speechSynthesis.speak(u);
-  return true;
+  return u;
 }
 // Sommige browsers laden de stemmen pas later
 try { speechSynthesis.getVoices(); } catch (e) {}
@@ -134,7 +142,7 @@ function synonyms(q) {
   return P.all.filter(w => w !== q.w && [...senses(w[from])].some(s => mine.has(s))).map(w => w[to]);
 }
 function prepQ() {
-  const P = S.practice; P.state = "ask"; P.fb = null; P.flipped = false; P.hint = false;
+  const P = S.practice; P.state = "ask"; P.hold = false; P.fb = null; P.flipped = false; P.hint = false;
   if (P.mode === "mc") {
     const { q, answer } = cur(), field = q.dir === "nl2vt" ? "vt" : "nl";
     const alsoRight = new Set(synonyms(q).map(norm));
@@ -218,8 +226,21 @@ function answer(result, given) {
   render();
   // Kiezen en Typen: na een goed antwoord vanzelf door (Kiezen 1,1 s; Typen of met de reeksmelding 🔥 X op rij 1,6 s, zodat je die nog leest).
   // Bijna goed, fout en andere meldingen (gekend, comeback, dagmaximum) wachten op een tik.
+  // v68: het woord in de vreemde taal vanzelf uitspreken (als de uitspraak aan staat). Gaat de vraag vanzelf door,
+  // dan pas als de stem klaar is (minstens de gewone wachttijd; hooguit 6 s als de telefoon geen "klaar" meldt).
+  const said = sayOn() ? speak(cur().q.w.vt, P.lang, true) : null;
   const onlyStreak = r.notes.every(n => n.startsWith("🔥") || n.startsWith("🔁"));
-  if (kind === "good" && onlyStreak && (P.mode === "mc" || P.mode === "type")) { clearTimeout(P.t); P.t = setTimeout(() => { if (S.practice === P && P.state === "answered") next(); }, P.mode === "mc" && !r.notes.length ? 1100 : 1600); }
+  if (kind === "good" && onlyStreak && (P.mode === "mc" || P.mode === "type")) {
+    clearTimeout(P.t);
+    const wait = P.mode === "mc" && !r.notes.length ? 1100 : 1600, t0 = Date.now(), i0 = P.i;
+    const go = () => { if (S.practice === P && P.i === i0 && P.state === "answered" && !P.hold) next(); };
+    if (said) {
+      let done = false;
+      const fin = () => { if (done || P.i !== i0 || P.hold) return; done = true; clearTimeout(P.t); P.t = setTimeout(go, Math.max(400, wait - (Date.now() - t0))); };
+      said.onend = fin; said.onerror = fin;
+      P.t = setTimeout(go, 6000);
+    } else P.t = setTimeout(go, wait);
+  }
   else document.querySelector('[data-act="next"]')?.focus();
 }
 /* Foute woorden herhalen (sinds versie 28): een woord dat fout gaat (of "Wist ik nog niet" bij Flitsen)
@@ -291,7 +312,7 @@ function viewPractice() {
       ${P.fb.kind !== "ok" ? `<span class="ans">Het juiste antwoord: <b>${esc(ans)}</b></span>` : ""}
       ${P.fb.notes.map(n => `<span class="ans">${esc(n)}</span>`).join("")}</div>` : "";
   return `<div ${kidStyle(k)} class="stack-lg practice-screen">
-    <header class="practice-heading"><button class="btn-ghost btn-sm" data-act="quit" aria-label="Stoppen met oefenen">✕</button><h1>${P.mode === "flash" ? "Flitsen" : P.mode === "mc" ? "Kiezen" : "Typen"}</h1></header>
+    <header class="practice-heading"><button class="btn-ghost btn-sm" data-act="quit" aria-label="Stoppen met oefenen">✕</button><h1>${P.mode === "flash" ? "Flitsen" : P.mode === "mc" ? "Kiezen" : "Typen"}</h1>${canSpeak(P.lang) ? `<button class="btn-ghost btn-sm say-toggle" data-act="say-toggle" aria-pressed="${sayOn()}" aria-label="${sayOn() ? "Uitspraak staat aan, tik om uit te zetten" : "Uitspraak staat uit, tik om aan te zetten"}">${sayOn() ? "🔊" : "🔇"}</button>` : ""}</header>
     <div class="ptop practice-progress"><div class="bar" role="progressbar" aria-label="Voortgang van deze ronde" aria-valuemin="0" aria-valuemax="${P.queue.length}" aria-valuenow="${P.i + (P.state === "answered" ? 1 : 0)}"><i style="width:${pct(P.i + (P.state === "answered" ? 1 : 0), P.queue.length)}%"></i></div><span class="num small">${P.i + 1} / ${P.queue.length}</span><span class="num pts-chip" aria-label="${P.pts} punten in deze ronde">${P.pts > 0 ? "+" : ""}${P.pts} pt</span>${P.streak >= 2 ? `<span class="streak practice-streak">🔥 ${P.streak} op rij</span>` : ""}</div>
     <div class="qcard">
       ${q.again ? `<div class="again small">🔁 Nog een keer: deze ging net fout</div>` : ""}
