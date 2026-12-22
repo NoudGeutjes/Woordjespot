@@ -95,6 +95,11 @@ function viewParent() {
       <div class="card stack"><h3>Gezin</h3>
         <div class="field"><label class="label" for="fam-name">Naam</label><input id="fam-name" value="${esc(S.family.name)}" maxlength="40"></div>
         <div class="field"><label class="label" for="cap">Maximaal te verdienen punten per kind per dag (0 = geen maximum)</label><input id="cap" type="number" min="0" step="10" inputmode="numeric" value="${st.dailyCap}"></div>
+        <h3>Dagen-reeks</h3>
+        <label class="switch"><input type="checkbox" id="r-on" ${st.streak.on !== false ? "checked" : ""}> Bonus voor elke dag oefenen</label>
+        <p class="small muted">Een dag telt mee vanaf 3 minuten oefenen. 3 dagen op rij geeft 25 bonuspunten, elke 7 dagen 75. De bonus telt buiten het dagmaximum. Eén gemiste dag per week breekt de reeks niet (joker).</p>
+        <label class="switch"><input type="checkbox" id="r-pause" ${inPauze(today(), st.streak) ? "checked" : ""}> Vakantiestand: reeksen pauzeren</label>
+        <p class="small muted">Zolang dit aanstaat, breekt geen enkele reeks. Zet het na de vakantie weer uit.</p>
         <h3>Samen-pot</h3>
         <label class="switch"><input type="checkbox" id="t-on" ${t.enabled ? "checked" : ""}> Samen-pot gebruiken (bij 2 of meer kinderen)</label>
         <div class="grid2"><div class="field"><label class="label" for="t-prize">Samen-prijs</label><input id="t-prize" value="${esc(t.prize)}"></div>
@@ -131,7 +136,7 @@ function timeHtml(p) {
   const week = last7.reduce((a, x) => a + x.s, 0), max = Math.max(...last7.map(x => x.s), 1);
   const names = ["zo", "ma", "di", "wo", "do", "vr", "za"];
   return `<div class="stack-sm"><span class="label">Oefentijd</span>
-    <div class="timestats small"><span>Vandaag <b>${fmtDur(last7[6].s)}</b></span><span>Laatste 7 dagen <b>${fmtDur(week)}</b></span><span>Totaal <b>${fmtDur(p.time)}</b></span></div>
+    <div class="timestats small"><span>Vandaag <b>${fmtDur(last7[6].s)}</b></span><span>Laatste 7 dagen <b>${fmtDur(week)}</b></span><span>Totaal <b>${fmtDur(p.time)}</b></span>${reeksNu(p).on ? `<span>Dagen-reeks <b>${dagen(reeksNu(p).n)}</b> (langste ${reeksNu(p).best})</span>` : ""}</div>
     <div class="timebars" role="img" aria-label="Oefentijd per dag, laatste 7 dagen">${last7.map((x, i) => `<div class="tb" title="${names[x.d.getDay()]}: ${fmtDur(x.s)}"><span class="tb-v small">${x.s >= 30 ? Math.round(x.s / 60) : x.s > 0 ? "<1" : ""}</span><span class="tb-bar" style="height:${x.s ? Math.max(4, Math.round(x.s / max * 44)) : 2}px"></span><span class="tb-d small muted">${i === 6 ? "nu" : names[x.d.getDay()]}</span></div>`).join("")}</div>
     <p class="small muted">Minuten per dag (korter dan een minuut: &lt;1). Pauzes tellen niet mee (hooguit anderhalve minuut per woord). Bijgehouden sinds 6 november 2026.</p></div>`;
 }

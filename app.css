@@ -948,3 +948,10 @@ html:has(.edit-screen){scroll-padding-bottom:190px}
 .toets-done .tricky-item.toets-good{background:#e3f1e7}
 .toets-done .tricky-item.toets-bad,.toets-done .tricky-item.toets-near{background:#f6e6e6}
 .toets-done .tricky-st s{text-decoration-thickness:2px}
+
+/* v72: dagen-reeks (functionele basisopmaak door Claude; ter visuele beoordeling door ChatGPT) */
+.reeks-card{display:flex;align-items:center;gap:var(--s3,12px)}
+.reeks-card.is-done{box-shadow:inset 5px 0 0 var(--good)}
+.reeks-vuur{font-size:2rem;line-height:1;flex:none}
+.reeks-body{min-width:0;display:grid;gap:2px}
+.reeks-tag{white-space:nowrap}

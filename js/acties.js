@@ -189,6 +189,11 @@ $app.addEventListener("click", async e => {
       const g = x => document.getElementById(x), s = settings();
       s.dailyCap = Math.max(0, Math.round(+g("cap").value || 0));
       s.goalMail = g("g-mail").checked;
+      s.streak.on = g("r-on").checked;
+      const pz = Array.isArray(s.streak.pauses) ? clone(s.streak.pauses.slice(-10)) : [], paused = inPauze(today(), s.streak);
+      if (g("r-pause").checked && !paused) pz.push({ from: today(), to: null });
+      if (!g("r-pause").checked && paused) for (const x of pz) if (!x.to || x.to > today()) x.to = today();   // vandaag telt weer gewoon
+      s.streak.pauses = pz.filter(x => !x.to || x.to > x.from);
       Object.assign(s.team, { enabled: g("t-on").checked, prize: g("t-prize").value.trim() || s.team.prize, goal: Math.max(10, Math.round(+g("t-goal").value || 800)) });
       const name = g("fam-name").value.trim() || S.family.name;
       await busy(async () => { must(await sb.from("families").update({ name, settings: s }).eq("id", S.family.id)); await loadAll(); }, "Opgeslagen"); break; }

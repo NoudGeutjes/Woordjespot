@@ -137,7 +137,7 @@ function startPractice(opt) {
   let mode = opt?.mode || S.sel.mode;
   if (mode === "mc" && all.length < 4) { mode = "type"; toast("Te weinig woorden om te kiezen, we gaan typen"); }
   S.practice = { lang: opt?.lang || S.sel.lang, mode, all, queue, n: queue.length, retry: [], firstGood: 0, fixed: 0, i: 0, pts: 0, good: 0, bad: 0, streak: 0, best: 0, mastered: 0, state: "ask", fb: null, flipped: false, hint: false, capped: false, last: Date.now(), reviewed: 0,
-    log: {}, tricky: !!opt?.tricky, answers: [] };
+    log: {}, tricky: !!opt?.tricky, answers: [], reeksWas: prog(S.kidId).reeks?.last || null };
   prepQ(); S.view = "practice"; render(); scrollTo(0, 0); focusAnswer();
 }
 function cur() { const P = S.practice, q = P.queue[P.i]; return { q, prompt: q.dir === "nl2vt" ? q.w.nl : q.w.vt, answer: q.dir === "nl2vt" ? q.w.vt : q.w.nl }; }
@@ -175,6 +175,45 @@ const cijferTekst = c => c.toFixed(1).replace(".", ",");
 // Oefentijd: de tijd sinds het vorige antwoord (of de start), hooguit 90 seconden per antwoord,
 // zodat een telefoon die openstaat terwijl het kind iets anders doet niet meetelt.
 const MAX_SECS = 90;
+/* v72: dagen-reeks. De server telt en geeft de bonus (reeks_step en reeks_bonus in supabase/schema.sql, vanuit save_answers);
+   hier alleen uitrekenen wat er nu te zien is, met dezelfde regels. progress.data.reeks = { n, last, joker, best }.
+   Een dag telt vanaf REEKS_SECS oefentijd; één gemiste dag per 7 dagen vangt de joker op; pauzedagen (vakantiestand) tellen niet als gemist. */
+const REEKS_SECS = 180;
+const reeksBonus = n => n === 3 ? 25 : n > 0 && n % 7 === 0 ? 75 : 0;
+const dagErbij = (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10);
+const inPauze = (d, st) => (Array.isArray(st.pauses) ? st.pauses : []).some(x => x.from <= d && (!x.to || d < x.to));
+function reeksNu(p) {
+  const st = settings().streak, r = p.reeks || {}, nu = today(), pause = inPauze(nu, st);
+  let n = r.last ? r.n || 0 : 0, joker = r.joker || null;
+  if (r.last) for (let d = dagErbij(r.last, 1); d < nu; d = dagErbij(d, 1)) {
+    if (inPauze(d, st)) continue;
+    if (!joker || (Date.parse(d) - Date.parse(joker)) / 864e5 >= 7) joker = d; else { n = 0; joker = null; break; }
+  }
+  const done = !!r.last && r.last >= nu, secs = p.timeDays?.[nu] || 0;
+  let volgende = n + 1; while (!reeksBonus(volgende)) volgende++;
+  // jokerVrij: vangt de joker een gemiste dag van vandaag (of morgen, als vandaag al telt) op?
+  const straks = done ? dagErbij(nu, 1) : nu;
+  return { on: st.on !== false, pause, n, done, secs, volgende, bonus: done ? reeksBonus(n) : 0, best: r.best || 0,
+    gered: n > 0 && joker === dagErbij(nu, -1), jokerVrij: !joker || (Date.parse(straks) - Date.parse(joker)) / 864e5 >= 7 };
+}
+const dagen = n => `${n} ${n === 1 ? "dag" : "dagen"}`;
+function reeksHtml(p) {
+  const R = reeksNu(p); if (!R.on) return "";
+  const min = Math.max(1, Math.ceil((REEKS_SECS - R.secs) / 60)), nog = R.volgende - R.n;
+  const nuTekst = R.done ? `✓ Vandaag telt mee.${R.bonus ? ` Je kreeg <b>+${R.bonus} bonuspunten</b>!` : ""}`
+    : R.secs >= REEKS_SECS ? "Nog één woordje en vandaag telt mee."
+    : R.pause && !R.secs ? "Vakantiestand: je reeks blijft staan. Oefenen mag en telt gewoon mee."
+    : `${R.secs ? "Nog" : "Oefen vandaag"} ${min} ${min === 1 ? "minuut" : "minuten"}${R.secs ? " oefenen" : ""} ${R.n ? "en je reeks groeit." : "en je reeks begint."}`;
+  return `<section class="card reeks-card${R.done ? " is-done" : ""}" aria-label="Dagen-reeks">
+    <span class="reeks-vuur" aria-hidden="true">${R.pause && !R.done ? "🏖️" : "🔥"}</span>
+    <div class="reeks-body"><h3>${R.n ? `${dagen(R.n)} op rij` : "Begin een dagen-reeks"}</h3><p class="small">${nuTekst}</p>
+      <p class="small muted">Nog ${dagen(nog)} tot <b>+${reeksBonus(R.volgende)}</b>${R.n ? ` · ${R.gered ? "🃏 joker redde je reeks" : R.jokerVrij ? "🃏 joker klaar" : "🃏 joker gebruikt"}` : ""}</p></div></section>`;
+}
+// Eindscherm: alleen in de ronde waarin de dag voor het eerst meetelt (P.reeksWas = laatste dag bij de start)
+function reeksDoneHtml(P, p) {
+  const R = reeksNu(p); if (!R.on || !R.done || P.reeksWas === today()) return "";
+  return `<div class="card reeks-card is-done" role="status"><span class="reeks-vuur" aria-hidden="true">🔥</span><div class="reeks-body"><h3>${dagen(R.n)} op rij!</h3><p class="small">${R.bonus ? `<b>+${R.bonus} bonuspunten</b> voor je dagen-reeks.` : `Vandaag telt mee. Nog ${dagen(R.volgende - R.n)} tot +${reeksBonus(R.volgende)}.`}</p></div></div>`;
+}
 function award(result) {
   const P = S.practice, kid = S.kidId, p = prog(kid), { q } = cur();
   const key = wkey(q.w, P.lang), st = (p.words[key] ||= { s: 0, c: 0, w: 0 });
@@ -393,6 +432,7 @@ function viewToetsDone() {
       <div class="done-stats"><div><b class="num">${good}/${n}</b><span>goed (${pct(good, n)}%)</span></div><div><b class="num">${P.pts > 0 ? "+" : ""}${P.pts}</b><span>punten voor je pot</span></div></div>
       <p class="small">70% goed is een 6.</p>
     </div>
+    ${reeksDoneHtml(P, p)}
     ${wrong.length ? `<section class="card stack tricky-card"><h2>Fout (${wrong.length})</h2><ul class="tricky-list">${wrong.map(item).join("")}</ul></section>` : ""}
     ${right.length ? `<section class="card stack tricky-card"><h2>Goed (${right.length})</h2>${right.length > 5 && wrong.length ? `<details class="tricky-more"><summary>Bekijk de ${right.length} goede woorden</summary><ul class="tricky-list">${right.map(item).join("")}</ul></details>` : `<ul class="tricky-list">${right.map(item).join("")}</ul>`}</section>` : ""}
     <div class="stack done-actions">${wrong.length ? `<button class="btn-primary btn-block btn-lg" data-act="practice-tricky">Oefen de foute woorden <span aria-hidden="true">→</span></button><button class="btn-block done-again" data-act="start">Nog een toets</button>` : `<button class="btn-primary btn-block btn-lg" data-act="start">Nog een toets <span aria-hidden="true">→</span></button>`}<button class="btn-ghost btn-block" data-act="kid">Terug naar mijn pot</button></div>
@@ -409,6 +449,7 @@ function viewDone() {
       <div class="done-stats"><div><b class="num">${P.firstGood}/${P.n}</b><span>meteen goed</span></div><div><b class="num">${P.fixed}</b><span>bij herhaling goed</span></div></div>
       ${P.best >= 3 ? `<p class="small">🔥 Langste reeks: ${P.best} goed op rij</p>` : ""}${P.mastered ? `<p class="small">${P.mastered} ${P.mastered === 1 ? "woord" : "woorden"} nu gekend</p>` : ""}${P.reviewed ? `<p class="small">🔁 ${P.reviewed} ${P.reviewed === 1 ? "woord" : "woorden"} herhaald en nog steeds gekend</p>` : ""}
     </div>
+    ${reeksDoneHtml(P, p)}
     ${trickyHtml(P)}
     <section class="card done-pot"><div aria-hidden="true">${playfulJar(k.goal > 0 ? p.points/k.goal : 0)}</div><div class="stack"><span class="label">Jouw pot</span><h2>${p.points} punten</h2>${k.goal > 0 ? `<div class="bar"><i style="width:${pct(p.points,k.goal)}%"></i></div><p class="small">${remaining ? `Nog ${remaining} punten tot ${esc(k.prize || "je beloning")}` : "Je pot is vol! Claim je prijs."}</p>` : '<p class="small">Je ouder kan een spaardoel instellen.</p>'}</div></section>
     <div class="stack done-actions">${tricky.length ? `<button class="btn-primary btn-block btn-lg" data-act="practice-tricky">Oefen lastige woorden <span aria-hidden="true">→</span></button><button class="btn-block done-again" data-act="start">Nog een ronde</button>` : `<button class="btn-primary btn-block btn-lg" data-act="start">Nog een ronde <span aria-hidden="true">→</span></button>`}<button class="btn-ghost btn-block" data-act="kid">Terug naar mijn pot</button></div>

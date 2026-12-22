@@ -67,7 +67,7 @@ function guessLang(title, words) {
 }
 const AVATARS = ["🦊","🦉","🐼","🐯","🐸","🦄","🐙","🚀","⚽","🏸","🎧","🌟","🐴","🐶","🐱","🎨"];
 const COLORS = 6;
-const DEFAULT_SETTINGS = { dailyCap: 150, goalMail: true, team: { enabled: true, goal: 800, prize: "Samen naar de film", spent: 0 } };
+const DEFAULT_SETTINGS = { dailyCap: 150, goalMail: true, streak: { on: true, pauses: [] }, team: { enabled: true, goal: 800, prize: "Samen naar de film", spent: 0 } };
 const emptyProgress = () => ({ points: 0, total: 0, teamEarned: 0, bestStreak: 0, day: { d: today(), e: 0 }, words: {}, claims: [] });
 const AI_PROMPT = `Lees de woordenlijst op deze foto('s) uit een Nederlands schoolboek.
 Geef ALLE woordparen terug, één per regel, in precies deze vorm:
@@ -92,7 +92,7 @@ const myKid = () => S.member?.kid_id || null;   // telefoon die aan één kind v
 // Telefoon met de gezinscode: open voor alle kinderen van het gezin (de geheime code per kind is vervallen in versie 37)
 const isDevice = () => !!S.member && !isParent() && !myKid();
 const isOpen = id => !!id && (isParent() || myKid() === id || isDevice());
-const settings = () => Object.assign(clone(DEFAULT_SETTINGS), S.family?.settings || {}, { team: Object.assign(clone(DEFAULT_SETTINGS.team), S.family?.settings?.team || {}) });
+const settings = () => Object.assign(clone(DEFAULT_SETTINGS), S.family?.settings || {}, { team: Object.assign(clone(DEFAULT_SETTINGS.team), S.family?.settings?.team || {}), streak: Object.assign(clone(DEFAULT_SETTINGS.streak), S.family?.settings?.streak || {}) });
 const kidById = id => S.kids.find(k => k.id === id);
 const prog = id => ((S.progress[id] ||= { data: emptyProgress(), rev: 0 }).data);
 // Voor welke kinderen een lijst is: kid_ids (sinds v45, één of meer kinderen), anders kid_id (één kind), anders null = alle kinderen.
@@ -310,6 +310,7 @@ function saveProgress(kid) {
         const P = S.progress[kid] ||= { data: emptyProgress(), rev: 0 };
         Object.assign(P.data, { points: data.points, total: data.total, teamEarned: data.teamEarned, bestStreak: data.bestStreak, day: data.day });
         if (data.time != null) Object.assign(P.data, { time: data.time, timeDays: data.timeDays || {} });
+        if (data.reeks) P.data.reeks = data.reeks;   // v72: dagen-reeks, bepaald door de server
         withPending(kid, P.data);   // antwoorden die intussen gegeven zijn
         if ((data.rev || 0) > P.rev) {
           P.rev = data.rev || 0;

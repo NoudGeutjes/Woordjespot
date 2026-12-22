@@ -306,6 +306,37 @@ end $$;
 
 -- Aansluiten met de gezinscode (join_family) is vervallen in versie 64: zie "telefoon koppelen" verderop.
 
+-- Dagen-reeks (sinds versie 72). Een dag telt mee vanaf 3 minuten oefentijd (180 s, Nederlandse datum).
+-- Bonus: 3 dagen op rij = 25 punten, elke 7 dagen (7, 14, 21, ...) = 75 punten; telt buiten het dagmaximum.
+-- Joker: één gemiste dag per 7 dagen breekt de reeks niet (de gemiste dag telt zelf niet mee).
+-- Vakantiestand: dagen in settings.streak.pauses ({from, to}; to = eerste gewone dag weer, null = loopt nog) tellen niet als gemist.
+-- Stand in progress.data.reeks: n (dagen), last (laatste dag die telde), joker (dag waarop de joker is ingezet), best (langste).
+-- Zelfde regels als reeksNu() in js/oefenen.js; hier wordt beslist, de app toont alleen.
+create or replace function public.reeks_step(p_reeks jsonb, p_dag date, p_streak jsonb) returns jsonb
+language plpgsql immutable set search_path = public as $$
+declare
+  n int := coalesce((p_reeks->>'n')::int, 0); last date := (p_reeks->>'last')::date; joker date := (p_reeks->>'joker')::date;
+  best int := coalesce((p_reeks->>'best')::int, 0); x date; t text;
+  pauses jsonb := case when jsonb_typeof(p_streak->'pauses') = 'array' then p_streak->'pauses' else '[]'::jsonb end;
+begin
+  if last is not null and last >= p_dag then return p_reeks; end if;   -- vandaag telt al
+  if last is null then n := 0;
+  else
+    x := last + 1;
+    while x < p_dag loop
+      t := to_char(x, 'YYYY-MM-DD');
+      if not exists (select 1 from jsonb_array_elements(pauses) e where e->>'from' <= t and (e->>'to' is null or t < e->>'to')) then
+        if joker is null or x - joker >= 7 then joker := x; else n := 0; joker := null; exit; end if;
+      end if;
+      x := x + 1;
+    end loop;
+  end if;
+  n := n + 1;
+  return jsonb_build_object('n', n, 'last', to_char(p_dag, 'YYYY-MM-DD'), 'joker', to_char(joker, 'YYYY-MM-DD'), 'best', greatest(best, n));
+end $$;
+create or replace function public.reeks_bonus(p_n int) returns int language sql immutable as $$
+  select case when p_n = 3 then 25 when p_n > 0 and p_n % 7 = 0 then 75 else 0 end $$;
+
 -- Punten opslaan na het oefenen (sinds versie 15).
 -- De telefoon stuurt alleen wat er sinds de vorige keer bij of af is gegaan (p_delta, over p_n antwoorden)
 -- en de woorden die veranderd zijn. De server telt op, zodat twee toestellen elkaars punten niet
@@ -320,6 +351,7 @@ declare
   dag text := to_char(now() at time zone 'Europe/Amsterdam', 'YYYY-MM-DD');
   cap int; pts int; e int; delta int; real int; n int; secs int; days jsonb;
   k public.kids; nclaims int; kid_mail boolean := false; te0 int;
+  strk jsonb; reeks jsonb; bonus int := 0;
 begin
   if fid is null or not exists (select 1 from public.kids where id = p_kid and family_id = fid) then
     raise exception 'Onbekend kind';
@@ -337,7 +369,7 @@ begin
   insert into public.progress(kid_id, family_id, data) values (p_kid, fid, '{}') on conflict (kid_id) do nothing;
   select * into cur from public.progress where kid_id = p_kid for update;
   d := coalesce(cur.data, '{}'::jsonb);
-  select coalesce((settings->>'dailyCap')::int, 150) into cap from public.families where id = fid;
+  select coalesce((settings->>'dailyCap')::int, 150), settings->'streak' into cap, strk from public.families where id = fid;
   pts := greatest(0, coalesce((d->>'points')::int, 0));
   e := case when d#>>'{day,d}' = dag then greatest(0, coalesce((d#>>'{day,e}')::int, 0)) else 0 end;
 
@@ -351,10 +383,21 @@ begin
     where key > to_char((now() at time zone 'Europe/Amsterdam')::date - 35, 'YYYY-MM-DD');
   days := days || jsonb_build_object(dag, coalesce((days->>dag)::int, 0) + secs);
 
+  -- v72: dagen-reeks; een fout hierin mag het opslaan van punten nooit tegenhouden
+  reeks := case when jsonb_typeof(d->'reeks') = 'object' then d->'reeks' else '{}'::jsonb end;
+  begin
+    if coalesce((strk->>'on')::boolean, true) and (days->>dag)::int >= 180 and coalesce(reeks->>'last', '') < dag then
+      reeks := public.reeks_step(reeks, dag::date, strk);
+      bonus := public.reeks_bonus((reeks->>'n')::int);
+    end if;
+  exception when others then bonus := 0;
+  end;
+
   d := d || jsonb_build_object(
-    'points',     pts + real,
-    'total',      coalesce((d->>'total')::int, 0) + greatest(real, 0),
-    'teamEarned', greatest(0, coalesce((d->>'teamEarned')::int, 0) + real),
+    'points',     pts + real + bonus,
+    'total',      coalesce((d->>'total')::int, 0) + greatest(real, 0) + bonus,
+    'teamEarned', greatest(0, coalesce((d->>'teamEarned')::int, 0) + real) + bonus,
+    'reeks',      reeks,
     'bestStreak', greatest(coalesce((d->>'bestStreak')::int, 0), least(coalesce(p_best, 0), 1000)),
     'day',        jsonb_build_object('d', dag, 'e', e),
     'time',       coalesce((d->>'time')::int, 0) + secs,
@@ -366,7 +409,7 @@ begin
   te0 := greatest(0, coalesce((cur.data->>'teamEarned')::int, 0));
   select * into k from public.kids where id = p_kid;
   nclaims := coalesce(jsonb_array_length(case when jsonb_typeof(d->'claims') = 'array' then d->'claims' end), 0);
-  if real > 0 and pts < k.goal and pts + real >= k.goal and coalesce((d->>'goalMailed')::int, -1) <> nclaims then
+  if real + bonus > 0 and pts < k.goal and pts + real + bonus >= k.goal and coalesce((d->>'goalMailed')::int, -1) <> nclaims then
     d := d || jsonb_build_object('goalMailed', nclaims);
     kid_mail := true;
   end if;
@@ -390,11 +433,11 @@ begin
   exception when others then null;
   end;
   begin
-    if real > 0 then perform public.team_goal_check(fid, (d->>'teamEarned')::int - te0); end if;
+    if real + bonus > 0 then perform public.team_goal_check(fid, (d->>'teamEarned')::int - te0); end if;
   exception when others then null;
   end;
   return jsonb_build_object('points', d->'points', 'total', d->'total', 'teamEarned', d->'teamEarned',
-    'bestStreak', d->'bestStreak', 'day', d->'day', 'time', d->'time', 'timeDays', d->'timeDays', 'rev', cur.admin_rev, 'added', real);
+    'bestStreak', d->'bestStreak', 'day', d->'day', 'time', d->'time', 'timeDays', d->'timeDays', 'reeks', d->'reeks', 'rev', cur.admin_rev, 'added', real);
 end $$;
 
 -- Oude manier van opslaan (app tot en met versie 14): wordt omgezet naar save_answers,
@@ -1531,5 +1574,6 @@ revoke execute on function public.rand_code(int), public.fresh_code(int), public
   public.mail_layout(text, text, text, text, text, text),
   public.send_mail(text, text), public.notify_new_user(), public.notify_new_parent(),
   public.send_family_mail(uuid, text, text), public.team_goal_check(uuid, int),
+  public.reeks_step(jsonb, date, jsonb), public.reeks_bonus(int),
   public.lists_push_due(), public.push_dispatch(text, uuid, jsonb), public.push_family(uuid, text, text, text, uuid[], text, text),
   public.push_lists_due(), public.push_remind() from public, anon, authenticated;

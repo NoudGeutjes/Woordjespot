@@ -77,13 +77,13 @@ function viewSetup() {
 function viewHome() {
   const st = settings();
   const cards = S.kids.map(k => {
-    const p = prog(k.id), locked = myKid() && k.id !== myKid();
+    const p = prog(k.id), locked = myKid() && k.id !== myKid(), R = reeksNu(p);
     return `<${locked ? "div" : "button"} class="kidcard${locked ? " locked" : ""}" ${locked ? "" : `data-act="pick-kid" data-id="${k.id}"`} ${kidStyle(k)}>
       ${avatarHtml(k, 56)}
       <div class="kc-body">
         <div class="row between"><h2>${esc(k.name)}</h2><span class="small kc-pts"><span class="num">${p.points}</span><span class="muted"> / ${k.goal}</span></span></div>
         <div class="bar"><i style="width:${pct(p.points, k.goal)}%"></i></div>
-        <div class="row between small kc-details"><span class="muted kc-prize">🎁 ${esc(k.prize || "nog niet gekozen")}</span><span class="tags">${(k.langs || []).map(l => `<span class="tag">${vakVlag(l)}${esc(LANGS[l]?.code || l)}</span>`).join("")}</span></div>
+        <div class="row between small kc-details"><span class="muted kc-prize">🎁 ${esc(k.prize || "nog niet gekozen")}</span><span class="tags">${R.on && R.n ? `<span class="tag reeks-tag" aria-label="${dagen(R.n)} op rij geoefend">🔥 ${R.n}</span>` : ""}${(k.langs || []).map(l => `<span class="tag">${vakVlag(l)}${esc(LANGS[l]?.code || l)}</span>`).join("")}</span></div>
       </div>${locked ? "" : `<span class="kc-go" aria-hidden="true">›</span>`}
     </${locked ? "div" : "button"}>`;
   }).join("");
@@ -250,6 +250,7 @@ function viewKid() {
     ${isParent() ? `<div class="card small">Je bekijkt dit scherm als <b>ouder</b>. Oefen je hier, dan tellen de punten en woorden voor ${esc(k.name)}.</div>` : ""}
     ${ready ? `<div class="prize-ready stack"><h3>Gefeliciteerd, je hebt genoeg punten!</h3><p>${isParent() ? "Geef de prijs:" : "Laat je ouder de pincode invullen, dan krijg je:"} <b>${esc(k.prize)}</b></p><button class="btn-reward" data-act="claim-kid">Prijs claimen</button></div>` : ""}
     ${capLeft === 0 && !ready ? `<div class="card small"><b>Je hebt vandaag al ${settings().dailyCap} punten verdiend, het maximum!</b> Oefenen mag nog steeds. Raak je punten kwijt door een fout antwoord, dan kun je die vandaag weer terugverdienen.</div>` : ""}
+    ${reeksHtml(p)}
     ${quick}
     ${langs.length > 1 ? `<div class="seg">${langs.map(l => `<button data-act="set-lang" data-v="${l}" aria-pressed="${S.sel.lang === l}">${vakVlag(l)}<span>${esc(LANGS[l]?.name || l)}</span></button>`).join("")}</div>` : ""}
     <section class="stack"><h3 id="practice-choices" tabindex="-1">Mijn woordenlijsten</h3><div class="listpick">${listHtml}</div></section>
